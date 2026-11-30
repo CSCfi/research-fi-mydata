@@ -200,7 +200,7 @@ namespace api.Tests
         }
 
         [Fact]
-        public async Task GetConsentsAsync_ReturnsOnlyActiveConsentsForRequestedProfile()
+        public async Task GetConsentsAsync_ReturnsAllConsentHistoryForRequestedProfile()
         {
             var (connection, context) = await CreateContextAsync();
             using (connection)
@@ -211,7 +211,11 @@ namespace api.Tests
                 await AddTargetAsync(context, 2, 13, 22, null);
                 await AddTargetAsync(context, 3, 14, 23, "\t");
                 await AddTargetAsync(context, 4, 15, 24, "ror-inactive");
+                DateTime expired = DateTime.UtcNow.AddDays(-1);
+                DateTime withdrawn = DateTime.UtcNow.AddDays(-2);
                 AddConsent(context, profileId: 1, controllerId: 10, expiry: DateTime.UtcNow.AddDays(1));
+                AddConsent(context, profileId: 1, controllerId: 10, expiry: expired, consentActive: false);
+                AddConsent(context, profileId: 1, controllerId: 10, withdrawn: withdrawn, consentActive: false);
                 AddConsent(context, profileId: 1, controllerId: 13);
                 AddConsent(context, profileId: 1, controllerId: 14);
                 AddConsent(context, profileId: 1, controllerId: 11, expiry: DateTime.UtcNow.AddDays(-1));
@@ -222,13 +226,19 @@ namespace api.Tests
 
                 var consents = await new ConsentService(context).GetConsentsAsync(1, CancellationToken.None);
 
-                var consent = Assert.Single(consents);
-                Assert.Equal(10, consent.OrgNodeId);
+                Assert.Equal(new[] { 10, 10, 10, 15 }, consents.Select(item => item.OrgNodeId));
+                var consent = consents[0];
                 Assert.Equal("029pk6x14", consent.ConsentController.Ror);
                 Assert.Equal("Organisaatio 1", consent.ConsentController.OrganizationName.Fi);
                 Assert.NotNull(consent.Consent);
                 Assert.NotNull(consent.Consent.ConsentExpireDate);
                 Assert.Equal(new[] { "purpose-20", "purpose-21" }, consent.ConsentPurpose.Select(purpose => purpose.CodeValue));
+                Assert.Equal(new bool?[] { true, false, false, false }, consents.Select(item => item.Consent.ConsentActive));
+                Assert.Equal(expired, consents[1].Consent.ConsentExpireDate);
+                Assert.Equal(withdrawn, consents[2].Consent.ConsentWithdrawnDate);
+                Assert.All(consents.Take(3), item =>
+                    Assert.Equal(new[] { "purpose-20", "purpose-21" }, item.ConsentPurpose.Select(purpose => purpose.CodeValue)));
+                Assert.NotNull(consents[3].Consent.ConsentGrantedDate);
             }
         }
 
@@ -268,16 +278,17 @@ namespace api.Tests
                 var purpose = await context.DimReferencedata.SingleAsync();
                 purpose.NameSv = null;
                 AddConsent(context, 1, 10);
+                AddConsent(context, 1, 10, consentActive: false);
                 await context.SaveChangesAsync();
                 var service = new ConsentService(context);
 
                 var target = Assert.Single(await service.GetTargetsAsync(null, null, CancellationToken.None));
                 var grantedTarget = Assert.Single(await service.GetTargetsAsync(null, 1, CancellationToken.None));
-                var activeTarget = Assert.Single(await service.GetConsentsAsync(1, CancellationToken.None));
+                var consentHistory = await service.GetConsentsAsync(1, CancellationToken.None);
                 using var targetsJson = JsonDocument.Parse(JsonSerializer.Serialize(
                     new ApiResponseConsentTargetsGet(true, "", new[] { target }), JsonSerializerOptions.Web));
                 using var consentsJson = JsonDocument.Parse(JsonSerializer.Serialize(
-                    new ApiResponseConsentGet(true, "", new[] { activeTarget }), JsonSerializerOptions.Web));
+                    new ApiResponseConsentGet(true, "", consentHistory), JsonSerializerOptions.Web));
 
                 var targetJson = targetsJson.RootElement.GetProperty("data")[0];
                 Assert.Equal(new[] { "orgNodeId", "consentController", "consentPurpose", "consent" },
@@ -298,6 +309,9 @@ namespace api.Tests
                 Assert.False(code.GetProperty("codeLabel").TryGetProperty("sv", out _));
 
                 var consentJson = consentsJson.RootElement.GetProperty("data")[0].GetProperty("consent");
+                Assert.True(consentJson.GetProperty("consentActive").GetBoolean());
+                Assert.False(consentsJson.RootElement.GetProperty("data")[1]
+                    .GetProperty("consent").GetProperty("consentActive").GetBoolean());
                 Assert.Equal(JsonValueKind.String, consentJson.GetProperty("consentGrantedDate").ValueKind);
                 Assert.False(consentJson.TryGetProperty("consentWithdrawnDate", out _));
                 Assert.False(consentJson.TryGetProperty("consentExpireDate", out _));
@@ -305,6 +319,8 @@ namespace api.Tests
                     new ApiResponseConsentTargetsGet(true, "", new[] { grantedTarget }), JsonSerializerOptions.Web));
                 Assert.Equal(JsonValueKind.String, grantedJson.RootElement.GetProperty("data")[0]
                     .GetProperty("consent").GetProperty("consentGrantedDate").ValueKind);
+                Assert.False(grantedJson.RootElement.GetProperty("data")[0]
+                    .GetProperty("consent").TryGetProperty("consentActive", out _));
             }
         }
 

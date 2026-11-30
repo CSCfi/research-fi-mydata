@@ -10,8 +10,8 @@ GET {{baseUrl}}/api/consent/targets
 ### Find consent targets by bare ROR ID
 GET {{baseUrl}}/api/consent/targets?rorId={{rorId}}
 
-### List each ROR-identified target covered by my active consents.
-### Each data item also contains consent dates in a consent object.
+### List my active and inactive consents for ROR-identified targets, including consent history.
+### Each data item contains the target and that consent's dates and consentActive status in a consent object.
 GET {{baseUrl}}/api/consent
 
 ### Grant consent for a target

@@ -57,21 +57,23 @@ namespace api.Services
 
         public async Task<IReadOnlyList<ConsentTargetResponse>> GetConsentsAsync(int userProfileId, CancellationToken cancellationToken)
         {
-            DateTime utcNow = DateTime.UtcNow;
             var results = await (
                 from target in GetTargetsWithRor()
-                join consent in ActiveConsents(userProfileId, utcNow)
+                join consent in _ttvContext.FactProfileDataSharingConsents.AsNoTracking()
+                    .Where(consent => consent.DimUserProfileId == userProfileId)
                     on target.ControllerOrganizationId equals consent.ControllerOrganizationId
                 orderby target.ControllerOrganizationId, target.PurposeCodeId
                 select new { Target = target, Consent = consent }
             ).ToListAsync(cancellationToken);
 
             return results.Where(result => HasRor(result.Target))
-                .GroupBy(result => result.Target.ControllerOrganizationId)
-                .OrderBy(group => group.Key)
+                .GroupBy(result => new { result.Target.ControllerOrganizationId, result.Consent.Id })
+                .OrderBy(group => group.Key.ControllerOrganizationId)
+                .ThenBy(group => group.Key.Id)
                 .Select(group => MapTarget(
                     group.Select(result => result.Target).ToList(),
-                    group.First().Consent))
+                    group.First().Consent,
+                    includeConsentActive: true))
                 .ToList();
         }
 
@@ -101,7 +103,8 @@ namespace api.Services
 
         private static ConsentTargetResponse MapTarget(
             IReadOnlyList<DimConsentTarget> targets,
-            FactProfileDataSharingConsent consent)
+            FactProfileDataSharingConsent consent,
+            bool includeConsentActive = false)
         {
             DimConsentTarget target = targets[0];
             var organization = target.ControllerOrganization.DimOrganization;
@@ -119,7 +122,11 @@ namespace api.Services
                         new ConsentLanguageVariant(item.PurposeCode.NameFi, item.PurposeCode.NameSv, item.PurposeCode.NameEn),
                         item.PurposeCode.CodeValue))
                     .ToList(),
-                new ConsentDetailsResponse(consent?.DateConsentGranted, consent?.DateConsentWithdrawn, consent?.DateConsentExpire));
+                new ConsentDetailsResponse(
+                    consent?.DateConsentGranted,
+                    consent?.DateConsentWithdrawn,
+                    consent?.DateConsentExpire,
+                    includeConsentActive ? consent?.ConsentActive : null));
         }
 
         public async Task<ConsentGrantResult> GrantConsentAsync(int userProfileId, int controllerOrganizationId, CancellationToken cancellationToken)
