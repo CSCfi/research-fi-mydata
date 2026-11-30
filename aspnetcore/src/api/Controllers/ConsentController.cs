@@ -11,7 +11,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace api.Controllers
 {
     /// <summary>
-    /// Grants activate consent; GetConsents returns only active consent. Withdrawal deactivates consent
+    /// Grants activate consent; GetConsents returns active and inactive consents. Withdrawal deactivates consent
     /// and records the UTC withdrawal date. Later grants create new rows, preserving inactive history.
     /// The nightly expiry job deactivates expired consents at midnight Helsinki time without recording a withdrawal.
     /// </summary>
@@ -43,7 +43,7 @@ namespace api.Controllers
         }
 
         /// <summary>
-        /// Gets each ROR-identified target covered by the signed-in researcher's active consents.
+        /// Gets each active and inactive consent for the signed-in researcher with its ROR-identified target.
         /// </summary>
         [HttpGet]
         [ProducesResponseType(typeof(ApiResponseConsentGet), StatusCodes.Status200OK)]

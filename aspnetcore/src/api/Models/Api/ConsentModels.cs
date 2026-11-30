@@ -34,12 +34,13 @@ namespace api.Models.Api
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string En);
 
     /// <summary>
-    /// Dates associated with a consent.
+    /// Dates and active status associated with a consent.
     /// </summary>
     public sealed record ConsentDetailsResponse(
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? ConsentGrantedDate,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? ConsentWithdrawnDate,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? ConsentExpireDate);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTime? ConsentExpireDate,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ConsentActive);
 
     /// <summary>
     /// Request to grant consent to a consent target.
