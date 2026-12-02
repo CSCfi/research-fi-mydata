@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using api.Models.Api;
@@ -7,6 +9,7 @@ using api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace api.Controllers
 {
@@ -22,11 +25,57 @@ namespace api.Controllers
     {
         private readonly IConsentService _consentService;
         private readonly IUserProfileService _userProfileService;
+        private readonly IMemoryCache _cache;
 
-        public ConsentController(IConsentService consentService, IUserProfileService userProfileService)
+        public ConsentController(IConsentService consentService, IUserProfileService userProfileService, IMemoryCache cache)
         {
             _consentService = consentService;
             _userProfileService = userProfileService;
+            _cache = cache;
+        }
+
+        private sealed class CachedConsentData
+        {
+            public int UserProfileId { get; init; }
+            public IReadOnlyList<ConsentTargetResponse> Consents { get; set; }
+        }
+
+        private sealed class CachedTargetData
+        {
+            public string RorId { get; set; }
+            public IReadOnlyList<ConsentTargetResponse> Targets { get; set; }
+        }
+
+        private CachedConsentData GetCachedData(string orcidId, int userProfileId)
+        {
+            string key = $"{orcidId}-consent";
+            if (_cache.TryGetValue(key, out CachedConsentData cached) && cached.UserProfileId == userProfileId)
+            {
+                return cached;
+            }
+
+            var data = new CachedConsentData { UserProfileId = userProfileId };
+            return _cache.Set(key, data, TimeSpan.FromSeconds(Constants.Cache.MEMORY_CACHE_EXPIRATION_SECONDS));
+        }
+
+        private async Task<(IReadOnlyList<ConsentTargetResponse> Consents, bool FromCache)> GetConsentsData(
+            string orcidId, int userProfileId, CancellationToken cancellationToken)
+        {
+            var cached = GetCachedData(orcidId, userProfileId);
+            lock (cached)
+            {
+                if (cached.Consents != null)
+                {
+                    return (cached.Consents, true);
+                }
+            }
+
+            var consents = await _consentService.GetConsentsAsync(userProfileId, cancellationToken);
+            lock (cached)
+            {
+                cached.Consents = consents;
+            }
+            return (consents, false);
         }
 
         /// <summary>
@@ -37,9 +86,54 @@ namespace api.Controllers
         [ProducesResponseType(typeof(ApiResponseConsentTargetsGet), StatusCodes.Status200OK)]
         public async Task<IActionResult> GetTargets([FromQuery] string rorId, CancellationToken cancellationToken)
         {
-            (bool profileExists, int userProfileId) = await _userProfileService.GetUserprofileIdForOrcidId(GetOrcidId());
-            var targets = await _consentService.GetTargetsAsync(rorId, profileExists ? userProfileId : null, cancellationToken);
-            return Ok(new ApiResponseConsentTargetsGet(success: true, reason: "", data: targets));
+            var cached = _cache.GetOrCreate("consent-targets", entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(Constants.Cache.MEMORY_CACHE_EXPIRATION_SECONDS);
+                return new CachedTargetData();
+            });
+            IReadOnlyList<ConsentTargetResponse> targets;
+            lock (cached)
+            {
+                targets = cached.RorId == rorId ? cached.Targets : null;
+            }
+            bool targetsFromCache = targets != null;
+            if (!targetsFromCache)
+            {
+                targets = await _consentService.GetTargetsAsync(rorId, null, cancellationToken);
+                lock (cached)
+                {
+                    cached.RorId = rorId;
+                    cached.Targets = targets;
+                }
+            }
+
+            string orcidId = GetOrcidId();
+            (bool profileExists, int userProfileId) = await _userProfileService.GetUserprofileIdForOrcidId(orcidId);
+            bool consentsFromCache = true;
+            if (profileExists)
+            {
+                var (consents, fromCache) = await GetConsentsData(orcidId, userProfileId, cancellationToken);
+                consentsFromCache = fromCache;
+                DateTime utcNow = DateTime.UtcNow;
+                var activeConsents = consents
+                    .Where(item => item.Consent.ConsentActive == true
+                        && item.Consent.ConsentWithdrawnDate == null
+                        && (item.Consent.ConsentExpireDate == null || item.Consent.ConsentExpireDate >= utcNow))
+                    .GroupBy(item => item.OrgNodeId)
+                    .ToDictionary(group => group.Key, group => group.First().Consent);
+                targets = targets.Select(target => activeConsents.TryGetValue(target.OrgNodeId, out var consent)
+                    ? target with { Consent = consent with { ConsentActive = null } }
+                    : target).ToList();
+            }
+            else
+            {
+                _cache.Remove($"{orcidId}-consent");
+            }
+
+            return Ok(new ApiResponseConsentTargetsGet(success: true, reason: "", data: targets)
+            {
+                FromCache = targetsFromCache && consentsFromCache
+            });
         }
 
         /// <summary>
@@ -50,14 +144,16 @@ namespace api.Controllers
         [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status200OK)]
         public async Task<IActionResult> GetConsents(CancellationToken cancellationToken)
         {
-            (bool profileExists, int userProfileId) = await _userProfileService.GetUserprofileIdForOrcidId(GetOrcidId());
+            string orcidId = GetOrcidId();
+            (bool profileExists, int userProfileId) = await _userProfileService.GetUserprofileIdForOrcidId(orcidId);
             if (!profileExists)
             {
+                _cache.Remove($"{orcidId}-consent");
                 return Ok(new ApiResponse(success: false, reason: Constants.ApiResponseReasons.PROFILE_NOT_FOUND));
             }
 
-            var consents = await _consentService.GetConsentsAsync(userProfileId, cancellationToken);
-            return Ok(new ApiResponseConsentGet(success: true, reason: "", data: consents));
+            var (consents, fromCache) = await GetConsentsData(orcidId, userProfileId, cancellationToken);
+            return Ok(new ApiResponseConsentGet(success: true, reason: "", data: consents) { FromCache = fromCache });
         }
 
         /// <summary>
@@ -79,6 +175,10 @@ namespace api.Controllers
             }
 
             ConsentGrantResult result = await _consentService.GrantConsentAsync(userProfileId, request.OrgNodeId, cancellationToken);
+            if (result == ConsentGrantResult.Created)
+            {
+                _cache.Remove($"{GetOrcidId()}-consent");
+            }
             return result switch
             {
                 ConsentGrantResult.Created => Ok(new ApiResponse(success: true)),
@@ -107,6 +207,10 @@ namespace api.Controllers
             }
 
             bool withdrawn = await _consentService.WithdrawConsentAsync(userProfileId, orgNodeId, cancellationToken);
+            if (withdrawn)
+            {
+                _cache.Remove($"{GetOrcidId()}-consent");
+            }
             return withdrawn
                 ? Ok(new ApiResponse(success: true))
                 : Ok(new ApiResponse(success: false, reason: Constants.ApiResponseReasons.CONSENT_NOT_FOUND));

@@ -2,6 +2,10 @@
 @orgNodeId = 456
 @rorId = 029pk6x14
 
+### The most recently requested target filter is shared in cache for up to 60 seconds;
+### consent history is cached per ORCID.
+### Successful grants and withdrawals clear that researcher's consent cache. Expired consents
+### are excluded from target responses even before the cached consent history expires.
 ### List consent targets with a ROR. Each data item has orgNodeId,
 ### consentController (organizationName and ROR), and consentPurpose (codeLabel and codeValue).
 ### consent contains the signed-in user's active consent dates, or {} if there is no active consent.
