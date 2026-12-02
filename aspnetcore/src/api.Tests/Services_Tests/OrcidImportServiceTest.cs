@@ -480,6 +480,105 @@ namespace api.Tests
         private static JsonObject WorkActivitySummary(JsonObject json) =>
             json["activities-summary"]["works"]["group"][0]["work-summary"][0].AsObject();
 
+        private static JsonObject DistinctionSummary(JsonObject json) =>
+            json["activities-summary"]["distinctions"]["affiliation-group"][0]["summaries"][0]["distinction-summary"].AsObject();
+
+        private static JsonObject ProfileOnlyResearchActivitySummary(
+            JsonObject json,
+            string section,
+            string summaryElementName)
+        {
+            if (section == "peer-reviews")
+                return json["activities-summary"][section]["group"][0]["peer-review-group"][0]["peer-review-summary"][0].AsObject();
+
+            return json["activities-summary"][section]["affiliation-group"][0]["summaries"][0][summaryElementName].AsObject();
+        }
+
+        private static JsonObject OrcidDate(int year) =>
+            new()
+            {
+                ["year"] = new JsonObject { ["value"] = JsonValue.Create(year.ToString(CultureInfo.InvariantCulture)) },
+                ["month"] = new JsonObject { ["value"] = JsonValue.Create("1") },
+                ["day"] = new JsonObject { ["value"] = JsonValue.Create("1") }
+            };
+
+        private string ProfileOnlyResearchActivityFixture(
+            string section,
+            string summaryElementName,
+            int putCode,
+            long lastModifiedMilliseconds,
+            string name,
+            string url,
+            int year,
+            string departmentName = "Test Department")
+        {
+            JsonObject json = JsonNode.Parse(LoadFixture("name.json")).AsObject();
+            AddProfileOnlyResearchActivity(json, section, summaryElementName, putCode, lastModifiedMilliseconds, name, url, year, departmentName);
+            return json.ToJsonString();
+        }
+
+        private static void AddProfileOnlyResearchActivity(
+            JsonObject json,
+            string section,
+            string summaryElementName,
+            int putCode,
+            long lastModifiedMilliseconds,
+            string name,
+            string url,
+            int year,
+            string departmentName = "Test Department")
+        {
+            JsonObject sectionNode = json["activities-summary"][section].AsObject();
+            JsonObject summary = new()
+            {
+                ["put-code"] = JsonValue.Create(putCode),
+                ["created-date"] = new JsonObject { ["value"] = JsonValue.Create(1000000000000L) },
+                ["last-modified-date"] = new JsonObject { ["value"] = JsonValue.Create(lastModifiedMilliseconds) }
+            };
+
+            if (section == "peer-reviews")
+            {
+                summary["reviewer-role"] = JsonValue.Create(name);
+                summary["review-url"] = url is null
+                    ? null
+                    : new JsonObject { ["value"] = JsonValue.Create(url) };
+                summary["convening-organization"] = new JsonObject
+                {
+                    ["name"] = JsonValue.Create("Test Organization"),
+                    ["disambiguated-organization"] = null
+                };
+                summary["completion-date"] = OrcidDate(year);
+                sectionNode["group"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["peer-review-group"] = new JsonArray(
+                            new JsonObject { ["peer-review-summary"] = new JsonArray(summary) })
+                    });
+            }
+            else
+            {
+                summary["role-title"] = JsonValue.Create(name);
+                summary["department-name"] = JsonValue.Create(departmentName);
+                summary["url"] = url is null
+                    ? null
+                    : new JsonObject { ["value"] = JsonValue.Create(url) };
+                summary["organization"] = new JsonObject
+                {
+                    ["name"] = JsonValue.Create("Test Organization"),
+                    ["disambiguated-organization"] = null
+                };
+                summary["start-date"] = OrcidDate(year);
+                summary["end-date"] = null;
+                sectionNode["affiliation-group"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["summaries"] = new JsonArray(
+                            new JsonObject { [summaryElementName] = summary })
+                    });
+            }
+
+        }
+
         private string UpdatedPublicationWorksFixture()
         {
             JsonObject json = JsonNode.Parse(LoadFixture("works_updated.json")).AsObject();
@@ -509,6 +608,13 @@ namespace api.Tests
             summary["title"]["title"]["value"] = JsonValue.Create("Updated Conference Paper");
             summary["url"] = new JsonObject { ["value"] = "https://work-activity-updated.example.com" };
             summary["publication-date"]["year"]["value"] = JsonValue.Create("2023");
+            return json.ToJsonString();
+        }
+
+        private string UpdatedDistinctionFixture(string fileName)
+        {
+            JsonObject json = JsonNode.Parse(LoadFixture(fileName)).AsObject();
+            DistinctionSummary(json)["last-modified-date"]["value"] = JsonValue.Create(1000000001000L);
             return json.ToJsonString();
         }
 
@@ -3431,7 +3537,7 @@ namespace api.Tests
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("distinction.json"), LogId);
             DateTime previousModified = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0).Modified = previousModified;
-            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("distinction_updated.json"), LogId);
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, UpdatedDistinctionFixture("distinction_updated.json"), LogId);
 
             Assert.Equal(1, context.DimProfileOnlyResearchActivities.Count(e => e.Id > 0));
             var activity = context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0);
@@ -3759,7 +3865,7 @@ namespace api.Tests
             var service = CreateService(context);
 
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("distinction_with_url.json"), LogId);
-            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("distinction_url_updated.json"), LogId);
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, UpdatedDistinctionFixture("distinction_url_updated.json"), LogId);
 
             Assert.Equal(1, context.DimWebLinks.Count(e => e.Id > 0));
             Assert.Equal("https://distinction-updated.example.com", context.DimWebLinks.Single(e => e.Id > 0).Url);
@@ -3778,7 +3884,7 @@ namespace api.Tests
             Assert.Equal(1, context.DimWebLinks.Count(e => e.Id > 0));
 
             // Second import: same put-code 10001, url=null (distinction.json)
-            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("distinction.json"), LogId);
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, UpdatedDistinctionFixture("distinction.json"), LogId);
 
             Assert.Equal(0, context.DimWebLinks.Count(e => e.Id > 0));
             Assert.Equal(1, context.DimProfileOnlyResearchActivities.Count(e => e.Id > 0)); // activity still present
@@ -3995,7 +4101,7 @@ namespace api.Tests
             await SeedOrgWithRinggoldId(context);
 
             // 2nd import: org found → FK updated, identifierless data removed
-            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("distinction_with_ringgold.json"), LogId);
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, UpdatedDistinctionFixture("distinction_with_ringgold.json"), LogId);
             Assert.Equal(TestOrgId, context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0).DimOrganizationId);
             Assert.Equal(0, context.DimIdentifierlessData.Count(e => e.Id > 0));
             Assert.Equal(1, context.DimProfileOnlyResearchActivities.Count(e => e.Id > 0));
@@ -4015,7 +4121,7 @@ namespace api.Tests
             Assert.Equal(TestOrgId, context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0).DimOrganizationId);
 
             // 2nd import: unknown RINGGOLD → identifierless data created
-            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("distinction_with_unknown_ringgold.json"), LogId);
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, UpdatedDistinctionFixture("distinction_with_unknown_ringgold.json"), LogId);
             Assert.Equal(-1, context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0).DimOrganizationId);
             Assert.Equal(1, context.DimIdentifierlessData.Count(e => e.Id > 0));
             Assert.Equal(1, context.DimProfileOnlyResearchActivities.Count(e => e.Id > 0));
@@ -4293,6 +4399,123 @@ namespace api.Tests
             var missingTimestampResult = await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, missingTimestampPayload, LogId);
             Assert.Equal(0, missingTimestampResult.Unchanged);
             Assert.Equal("Updated without timestamp", context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0).NameEn);
+        }
+
+        [Theory]
+        [InlineData("distinctions", "distinction-summary")]
+        [InlineData("invited-positions", "invited-position-summary")]
+        [InlineData("memberships", "membership-summary")]
+        [InlineData("peer-reviews", "")]
+        [InlineData("qualifications", "qualification-summary")]
+        [InlineData("services", "service-summary")]
+        public async Task AffiliationResearchActivity_TimestampSkippingPreservesSourceAndRelatedData(
+            string section,
+            string summaryElementName)
+        {
+            using var context = CreateContext(nameof(AffiliationResearchActivity_TimestampSkippingPreservesSourceAndRelatedData) + section);
+            await SeedRequiredData(context);
+            var service = CreateService(context);
+            const int putCode = 12001;
+            const string initialName = "Initial activity";
+            const string initialUrl = "https://activity.example.com";
+            string initialPayload = ProfileOnlyResearchActivityFixture(
+                section, summaryElementName, putCode, 1000000000000L, initialName, initialUrl, 2020);
+
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, initialPayload, LogId);
+
+            string expectedActorRoleCode = section switch
+            {
+                "distinctions" => Constants.OrcidResearchActivity_To_ReferenceDataCodeValue.DISTINCTION,
+                "invited-positions" => Constants.OrcidResearchActivity_To_ReferenceDataCodeValue.INVITED_POSITION,
+                "memberships" => Constants.OrcidResearchActivity_To_ReferenceDataCodeValue.MEMBERSHIP,
+                "peer-reviews" => Constants.OrcidResearchActivity_To_ReferenceDataCodeValue.PEER_REVIEW,
+                "qualifications" => Constants.OrcidResearchActivity_To_ReferenceDataCodeValue.QUALIFICATION,
+                "services" => Constants.OrcidResearchActivity_To_ReferenceDataCodeValue.SERVICE,
+                _ => throw new ArgumentOutOfRangeException(nameof(section))
+            };
+            var importedFfv = context.FactFieldValues.Single(ffv => ffv.DimProfileOnlyResearchActivityId > 0);
+            Assert.Equal(expectedActorRoleCode, context.DimReferencedata.Single(
+                item => item.Id == importedFfv.DimReferencedataActorRoleId).CodeValue);
+
+            var activity = context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0);
+            DateTime previousModified = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            activity.Modified = previousModified;
+            var webLink = context.DimWebLinks.Single(e => e.Id > 0);
+            webLink.Modified = previousModified;
+
+            var unchanged = await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, initialPayload, LogId);
+
+            Assert.Equal(1, unchanged.Unchanged);
+            var unchangedActivity = context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0);
+            var unchangedWebLink = context.DimWebLinks.Single(e => e.Id > 0);
+            Assert.Equal(previousModified, unchangedActivity.Modified);
+            Assert.Equal(previousModified, unchangedWebLink.Modified);
+            Assert.Equal(initialName, unchangedActivity.NameEn);
+            Assert.Equal(initialUrl, unchangedWebLink.Url);
+            Assert.Equal(2020, context.DimDates.Single(date => date.Id == unchangedActivity.DimDateIdStart).Year);
+            Assert.Equal("Test Organization", context.DimIdentifierlessData.Single(e =>
+                e.Id > 0 && e.Type == Constants.IdentifierlessDataTypes.ORGANIZATION_NAME).ValueEn);
+            if (section != "peer-reviews")
+            {
+                Assert.Equal("Test Department", context.DimIdentifierlessData.Single(e =>
+                    e.Id > 0 && e.Type == Constants.IdentifierlessDataTypes.ORGANIZATION_UNIT).ValueEn);
+            }
+
+            string changedPayload = ProfileOnlyResearchActivityFixture(
+                section, summaryElementName, putCode, 1000000001000L,
+                "Updated activity", "https://activity-updated.example.com", 2022, "Updated Department");
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, changedPayload, LogId);
+
+            var updatedActivity = context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0);
+            Assert.Equal("Updated activity", updatedActivity.NameEn);
+            Assert.Equal(2022, context.DimDates.Single(date => date.Id == updatedActivity.DimDateIdStart).Year);
+            Assert.Equal("https://activity-updated.example.com", context.DimWebLinks.Single(e => e.Id > 0).Url);
+            if (section != "peer-reviews")
+            {
+                Assert.Equal("Updated Department", context.DimIdentifierlessData.Single(e =>
+                    e.Id > 0 && e.Type == Constants.IdentifierlessDataTypes.ORGANIZATION_UNIT).ValueEn);
+            }
+
+            JsonObject missingTimestampJson = JsonNode.Parse(ProfileOnlyResearchActivityFixture(
+                section, summaryElementName, putCode, 1000000000000L,
+                "Updated without timestamp", "https://activity-without-timestamp.example.com", 2023)).AsObject();
+            ProfileOnlyResearchActivitySummary(missingTimestampJson, section, summaryElementName)
+                .Remove("last-modified-date");
+            var missingTimestampResult = await service.ImportOrcidRecordJsonIntoUserProfile(
+                UserProfileId, missingTimestampJson.ToJsonString(), LogId);
+            Assert.Equal(0, missingTimestampResult.Unchanged);
+            Assert.Equal("Updated without timestamp", context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0).NameEn);
+
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("name.json"), LogId);
+            Assert.Empty(context.DimProfileOnlyResearchActivities.Where(e => e.Id > 0));
+        }
+
+        [Fact]
+        public async Task AffiliationResearchActivities_MixedPayloadSkipsOnlyUnchangedItems()
+        {
+            using var context = CreateContext(nameof(AffiliationResearchActivities_MixedPayloadSkipsOnlyUnchangedItems));
+            await SeedRequiredData(context);
+            var service = CreateService(context);
+            JsonObject initialJson = JsonNode.Parse(LoadFixture("name.json")).AsObject();
+            AddProfileOnlyResearchActivity(initialJson, "distinctions", "distinction-summary", 12101, 1000000000000L, "Distinction", "https://distinction.example.com", 2020);
+            AddProfileOnlyResearchActivity(initialJson, "invited-positions", "invited-position-summary", 12102, 1000000000000L, "Invited position", "https://invited.example.com", 2020);
+            AddProfileOnlyResearchActivity(initialJson, "peer-reviews", "", 12103, 1000000000000L, "Peer review", "https://review.example.com", 2020);
+            AddProfileOnlyResearchActivity(initialJson, "services", "service-summary", 12104, 1000000000000L, "Service", "https://service.example.com", 2020);
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, initialJson.ToJsonString(), LogId);
+
+            JsonObject nextJson = JsonNode.Parse(LoadFixture("name.json")).AsObject();
+            AddProfileOnlyResearchActivity(nextJson, "distinctions", "distinction-summary", 12101, 1000000001000L, "Updated distinction", "https://distinction-updated.example.com", 2021);
+            AddProfileOnlyResearchActivity(nextJson, "invited-positions", "invited-position-summary", 12102, 1000000000000L, "Invited position", "https://invited.example.com", 2020);
+            AddProfileOnlyResearchActivity(nextJson, "peer-reviews", "", 12103, 1000000000000L, "Peer review", "https://review.example.com", 2020);
+
+            var result = await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, nextJson.ToJsonString(), LogId);
+
+            Assert.Equal(2, result.Unchanged);
+            Assert.Equal(3, context.DimProfileOnlyResearchActivities.Count(e => e.Id > 0));
+            Assert.Equal("Updated distinction", context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0 && e.NameEn == "Updated distinction").NameEn);
+            Assert.Equal("Invited position", context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0 && e.NameEn == "Invited position").NameEn);
+            Assert.Equal("Peer review", context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0 && e.NameEn == "Peer review").NameEn);
+            Assert.False(context.DimProfileOnlyResearchActivities.Any(e => e.Id > 0 && e.NameEn == "Service"));
         }
 
         // =========================================================================

@@ -404,8 +404,8 @@ summaries only for a unique positive put-code match and marks skipped items as
 processed. Affiliation-based research activities remain on the existing full
 processing path. Tests cover every mapped ORCID work type, deletion tracking,
 unchanged related web links, newer timestamps, and missing timestamps. Targeted
-tests (9 cases) and the full solution suite (514 tests) pass; production
-verification remains pending.
+tests (9 cases) and the full solution suite (514 tests) passed. The user
+confirmed Phase 12 in production on 2026-12-02.
 
 - Reuse Phase 9's verified grouped-work selection rules without treating
   publication, dataset, and activity categories as interchangeable.
@@ -416,6 +416,14 @@ verification remains pending.
 
 Apply comparison independently to distinctions, invited positions,
 memberships, peer reviews, qualifications, and services.
+
+Implementation note: The shared research-activity path now applies timestamp
+comparison to affiliation-based items as well as work summaries, requiring a
+unique positive put-code match and retaining processed-item tracking. Regression
+coverage exercises all six source JSON shapes, source-specific actor roles,
+related data and transitions, missing timestamps, deletion, and a mixed
+changed/unchanged payload. The ORCID importer tests (176) and full solution
+suite (521) pass; production verification remains pending.
 
 - Keep the single persisted research-activity representation but test every
   source JSON shape because their organization, date, role, and URL fields

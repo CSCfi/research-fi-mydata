@@ -2064,14 +2064,13 @@ namespace api.Services
             }
 
             _ttvContext.ChangeTracker.AutoDetectChangesEnabled = false;
-            Dictionary<int, int> workResearchActivityPutCodeCounts = orcidWorks.ResearchActivities
+            List<OrcidResearchActivity> researchActivitiesToImport =
+                orcidResearchActivities.Concat(orcidWorks.ResearchActivities).ToList();
+            Dictionary<int, int> researchActivityPutCodeCounts = researchActivitiesToImport
                 .Where(activity => activity.PutCode?.Value.HasValue == true)
                 .GroupBy(activity => activity.PutCode.Value.Value)
                 .ToDictionary(group => group.Key, group => group.Count());
-            IEnumerable<(OrcidResearchActivity Activity, bool IsWork)> researchActivitiesToImport =
-                orcidResearchActivities.Select(activity => (Activity: activity, IsWork: false))
-                    .Concat(orcidWorks.ResearchActivities.Select(activity => (Activity: activity, IsWork: true)));
-            foreach (var (orcidResearchActivity, isWorkResearchActivity) in researchActivitiesToImport)
+            foreach (OrcidResearchActivity orcidResearchActivity in researchActivitiesToImport)
             {
                 // Check if FactFieldValues contains entry, which points to ORCID put code value in DimProfileOnlyResearchActivity
                 int? putCode = orcidResearchActivity.PutCode?.Value;
@@ -2083,10 +2082,9 @@ namespace api.Services
                         ffv.DimPidIdOrcidPutCodeNavigation.PidContent == putCodeValue).ToList();
                 FactFieldValue factFieldValuesDimProfileOnlyResearchActivity = matchingResearchActivities.FirstOrDefault();
 
-                if (isWorkResearchActivity &&
-                    factFieldValuesDimProfileOnlyResearchActivity != null &&
+                if (factFieldValuesDimProfileOnlyResearchActivity != null &&
                     putCode > 0 &&
-                    workResearchActivityPutCodeCounts[putCode.Value] == 1 &&
+                    researchActivityPutCodeCounts[putCode.Value] == 1 &&
                     matchingResearchActivities.Count == 1 &&
                     IsOrcidTimestampUnchanged(factFieldValuesDimProfileOnlyResearchActivity, orcidResearchActivity.LastModifiedDate))
                 {
