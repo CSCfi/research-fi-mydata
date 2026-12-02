@@ -4,6 +4,7 @@ WORKDIR /app
 # Copy csproj and restore as distinct layers
 COPY aspnetcore/custom_nuget/ /app/custom_nuget
 COPY aspnetcore/nuget.config ./
+COPY aspnetcore/.editorconfig ./
 COPY aspnetcore/src/api/api.csproj ./api/
 COPY aspnetcore/src/api.PublicApiContracts/api.PublicApiContracts.csproj ./api.PublicApiContracts/
 RUN dotnet restore ./api/api.csproj
