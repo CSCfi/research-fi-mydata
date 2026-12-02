@@ -383,7 +383,7 @@ coverage includes unchanged summaries, missing timestamps, retained deletion
 tracking, URL clearing, organization transitions, and the independent detail
 import. Targeted funding tests and the full solution suite pass (505 tests).
 This optimization does not replace or skip the separate `ImportAdditionalData`
-detail import; production verification remains pending.
+detail import. The user confirmed Phase 11 in production on 2026-12-02.
 
 - Preserve the existing organization and identifierless transitions.
 - Preserve behavior of the funding-detail import initiated by
@@ -398,6 +398,14 @@ detail import; production verification remains pending.
 ## Phase 12 - Research Activities from ORCID Works
 
 Apply comparison to work summaries mapped to research activities.
+
+Implementation note: The work-based activity path now skips unchanged
+summaries only for a unique positive put-code match and marks skipped items as
+processed. Affiliation-based research activities remain on the existing full
+processing path. Tests cover every mapped ORCID work type, deletion tracking,
+unchanged related web links, newer timestamps, and missing timestamps. Targeted
+tests (9 cases) and the full solution suite (514 tests) pass; production
+verification remains pending.
 
 - Reuse Phase 9's verified grouped-work selection rules without treating
   publication, dataset, and activity categories as interchangeable.

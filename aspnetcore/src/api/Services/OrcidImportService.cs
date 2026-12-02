@@ -2064,14 +2064,37 @@ namespace api.Services
             }
 
             _ttvContext.ChangeTracker.AutoDetectChangesEnabled = false;
-            foreach (OrcidResearchActivity orcidResearchActivity in orcidResearchActivities.Concat(orcidWorks.ResearchActivities))
+            Dictionary<int, int> workResearchActivityPutCodeCounts = orcidWorks.ResearchActivities
+                .Where(activity => activity.PutCode?.Value.HasValue == true)
+                .GroupBy(activity => activity.PutCode.Value.Value)
+                .ToDictionary(group => group.Key, group => group.Count());
+            IEnumerable<(OrcidResearchActivity Activity, bool IsWork)> researchActivitiesToImport =
+                orcidResearchActivities.Select(activity => (Activity: activity, IsWork: false))
+                    .Concat(orcidWorks.ResearchActivities.Select(activity => (Activity: activity, IsWork: true)));
+            foreach (var (orcidResearchActivity, isWorkResearchActivity) in researchActivitiesToImport)
             {
                 // Check if FactFieldValues contains entry, which points to ORCID put code value in DimProfileOnlyResearchActivity
-                FactFieldValue factFieldValuesDimProfileOnlyResearchActivity =
-                    dimUserProfile.FactFieldValues.FirstOrDefault(ffv =>
+                int? putCode = orcidResearchActivity.PutCode?.Value;
+                string putCodeValue = putCode?.ToString() ?? string.Empty;
+                List<FactFieldValue> matchingResearchActivities =
+                    dimUserProfile.FactFieldValues.Where(ffv =>
                         ffv.DimFieldDisplaySettings == dimFieldDisplaySettingsResearchActivity &&
                         ffv.DimPidIdOrcidPutCode > 0 &&
-                        ffv.DimPidIdOrcidPutCodeNavigation.PidContent == orcidResearchActivity.PutCode.Value.ToString());
+                        ffv.DimPidIdOrcidPutCodeNavigation.PidContent == putCodeValue).ToList();
+                FactFieldValue factFieldValuesDimProfileOnlyResearchActivity = matchingResearchActivities.FirstOrDefault();
+
+                if (isWorkResearchActivity &&
+                    factFieldValuesDimProfileOnlyResearchActivity != null &&
+                    putCode > 0 &&
+                    workResearchActivityPutCodeCounts[putCode.Value] == 1 &&
+                    matchingResearchActivities.Count == 1 &&
+                    IsOrcidTimestampUnchanged(factFieldValuesDimProfileOnlyResearchActivity, orcidResearchActivity.LastModifiedDate))
+                {
+                    orcidImportHelper.dimProfileOnlyResearchActivityIds.Add(
+                        factFieldValuesDimProfileOnlyResearchActivity.DimProfileOnlyResearchActivityId);
+                    statistics.TrackItem(factFieldValuesDimProfileOnlyResearchActivity);
+                    continue;
+                }
 
                 // Search organization identifier from DimPid based on ORCID's disambiguated-organization-identifier data.
                 int? dimOrganization_id_research_activity = await _organizationHandlerService.FindOrganizationIdByOrcidDisambiguationIdentifier(

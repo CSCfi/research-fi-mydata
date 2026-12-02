@@ -477,6 +477,9 @@ namespace api.Tests
         private static JsonObject FundingSummary(JsonObject json) =>
             FundingGroup(json)["funding-summary"][0].AsObject();
 
+        private static JsonObject WorkActivitySummary(JsonObject json) =>
+            json["activities-summary"]["works"]["group"][0]["work-summary"][0].AsObject();
+
         private string UpdatedPublicationWorksFixture()
         {
             JsonObject json = JsonNode.Parse(LoadFixture("works_updated.json")).AsObject();
@@ -495,6 +498,17 @@ namespace api.Tests
         {
             JsonObject json = JsonNode.Parse(LoadFixture(fileName)).AsObject();
             FundingSummary(json)["last-modified-date"]["value"] = JsonValue.Create(1000000001000L);
+            return json.ToJsonString();
+        }
+
+        private string UpdatedWorkActivityFixture()
+        {
+            JsonObject json = JsonNode.Parse(LoadFixture("works_conference_paper.json")).AsObject();
+            JsonObject summary = WorkActivitySummary(json);
+            summary["last-modified-date"]["value"] = JsonValue.Create(1000000001000L);
+            summary["title"]["title"]["value"] = JsonValue.Create("Updated Conference Paper");
+            summary["url"] = new JsonObject { ["value"] = "https://work-activity-updated.example.com" };
+            summary["publication-date"]["year"]["value"] = JsonValue.Create("2023");
             return json.ToJsonString();
         }
 
@@ -3415,10 +3429,14 @@ namespace api.Tests
             var service = CreateService(context);
 
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("distinction.json"), LogId);
+            DateTime previousModified = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0).Modified = previousModified;
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("distinction_updated.json"), LogId);
 
             Assert.Equal(1, context.DimProfileOnlyResearchActivities.Count(e => e.Id > 0));
-            Assert.Equal("Excellence Award", context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0).NameEn);
+            var activity = context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0);
+            Assert.Equal("Excellence Award", activity.NameEn);
+            Assert.NotEqual(previousModified, activity.Modified);
         }
 
         // =========================================================================
@@ -4204,6 +4222,77 @@ namespace api.Tests
 
             Assert.Equal(1, countAfterFirst);
             Assert.Equal(countAfterFirst, countAfterSecond);
+        }
+
+        [Theory]
+        [InlineData("conference-abstract")]
+        [InlineData("conference-paper")]
+        [InlineData("conference-poster")]
+        [InlineData("lecture-speech")]
+        [InlineData("other")]
+        [InlineData("supervised-student-publication")]
+        [InlineData("translation")]
+        public async Task WorkResearchActivity_UnchangedSummarySkipsAndRemainsProcessed(string workType)
+        {
+            using var context = CreateContext(nameof(WorkResearchActivity_UnchangedSummarySkipsAndRemainsProcessed) + workType);
+            await SeedRequiredData(context);
+            var service = CreateService(context);
+            JsonObject json = JsonNode.Parse(LoadFixture("works_conference_paper.json")).AsObject();
+            JsonObject summary = WorkActivitySummary(json);
+            summary["type"] = JsonValue.Create(workType);
+            summary["url"] = new JsonObject { ["value"] = "https://work-activity.example.com" };
+            string unchangedJson = json.ToJsonString();
+
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, unchangedJson, LogId);
+
+            var activity = context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0);
+            Assert.Equal(workType, activity.OrcidWorkType);
+            DateTime? previousModified = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            activity.Modified = previousModified;
+            var webLink = context.DimWebLinks.Single(e => e.Id > 0);
+            webLink.Modified = previousModified;
+
+            var result = await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, unchangedJson, LogId);
+
+            Assert.Equal(1, result.Unchanged);
+            var refreshedActivity = context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0);
+            var refreshedWebLink = context.DimWebLinks.Single(e => e.Id > 0);
+            Assert.Equal(previousModified, refreshedActivity.Modified);
+            Assert.Equal(previousModified, refreshedWebLink.Modified);
+            Assert.Equal("https://work-activity.example.com", refreshedWebLink.Url);
+
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("name.json"), LogId);
+            Assert.Empty(context.DimProfileOnlyResearchActivities.Where(e => e.Id > 0));
+        }
+
+        [Fact]
+        public async Task WorkResearchActivity_NewTimestampProcessesTitleUrlAndDateChanges()
+        {
+            using var context = CreateContext(nameof(WorkResearchActivity_NewTimestampProcessesTitleUrlAndDateChanges));
+            await SeedRequiredData(context);
+            var service = CreateService(context);
+            JsonObject initialJson = JsonNode.Parse(LoadFixture("works_conference_paper.json")).AsObject();
+            WorkActivitySummary(initialJson)["url"] = new JsonObject { ["value"] = "https://work-activity.example.com" };
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, initialJson.ToJsonString(), LogId);
+            DateTime previousModified = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0).Modified = previousModified;
+
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, UpdatedWorkActivityFixture(), LogId);
+
+            var activity = context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0);
+            Assert.Equal("Updated Conference Paper", activity.NameEn);
+            Assert.NotEqual(previousModified, activity.Modified);
+            Assert.Equal(2023, activity.DimDateIdStartNavigation.Year);
+            Assert.Equal("https://work-activity-updated.example.com", context.DimWebLinks.Single(e => e.Id > 0).Url);
+
+            JsonObject missingTimestampJson = JsonNode.Parse(LoadFixture("works_conference_paper.json")).AsObject();
+            WorkActivitySummary(missingTimestampJson)["title"]["title"]["value"] = JsonValue.Create("Updated without timestamp");
+            WorkActivitySummary(missingTimestampJson).Remove("last-modified-date");
+            string missingTimestampPayload = missingTimestampJson.ToJsonString();
+            Assert.Null(new OrcidJsonParserService().GetWorks(missingTimestampPayload).ResearchActivities.Single().LastModifiedDate);
+            var missingTimestampResult = await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, missingTimestampPayload, LogId);
+            Assert.Equal(0, missingTimestampResult.Unchanged);
+            Assert.Equal("Updated without timestamp", context.DimProfileOnlyResearchActivities.Single(e => e.Id > 0).NameEn);
         }
 
         // =========================================================================
