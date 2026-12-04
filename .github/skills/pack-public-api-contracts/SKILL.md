@@ -22,3 +22,6 @@ Project: `aspnetcore/src/api.PublicApiContracts/api.PublicApiContracts.csproj`. 
 
 - Only delete `.nupkg` files in `bin/Release/`; leave `net10.0/` and other files alone.
 - Do not commit or push the package.
+- The project README is included in the NuGet package. Keep it aligned with changes to the
+  contract, serialization behavior, and package consumption or packing instructions; a package
+  version bump alone does not require changing the README.
