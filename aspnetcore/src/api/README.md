@@ -48,9 +48,9 @@ Notice that the number of underscores ("_" vs "__") in the variable name is sign
 
 `POST /api/publicapi/profile` requires the configured `PUBLICAPITOKEN` in the `publicapitoken`
 header. Requests identify a person with one or two `ORCID`/`HETU` identifiers and a bare ROR ID
-in `controllerROR`. ORCID takes precedence over HETU. Profile data is returned only when the
-profile is visible and an active consent exists for the registered controller; hidden profiles
-are recognized but their profile data is withheld. The consent-management URL for each language
+in `controllerROR`. ORCID takes precedence over HETU. Profile data is returned only when an
+active consent exists for the registered controller, regardless of the profile's hidden setting.
+Only published profile items are included. The consent-management URL for each language
 is built from `PORTAL__URL__FI`, `PORTAL__URL__EN`, or `PORTAL__URL__SV`, followed by
 `/mydata/account-settings?login=1`. The portal URL values should include a trailing slash; it is
 removed during URL construction before the path is appended, preventing a double slash.

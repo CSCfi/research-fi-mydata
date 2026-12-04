@@ -76,8 +76,8 @@ Out of scope unless separately agreed:
   resolves bare ROR IDs via `DimPid` and the associated `FactOrganizationGeneral`, then checks
   `FactProfileDataSharingConsent` before requesting profile-editor data.
 - Consent target/purpose is not part of this endpoint's validity check. Profile-editor data
-  continues to be requested with `forElasticsearch: true` only for visible profiles with active
-  consent.
+  continues to be requested with `forElasticsearch: true` for profiles with active consent,
+  regardless of the profile's hidden setting.
 - Existing mapping and controller/service tests are in
   `aspnetcore/src/api.Tests/Services_Tests/PublicApiServiceTest.cs` and
   `aspnetcore/src/api.Tests/Services_Tests/PublicApiControllerTest.cs`.
@@ -103,14 +103,14 @@ The policy questions below have been answered and their requirements are normati
 
 1. Resolve only supported identifiers with non-blank values. Resolve the profile according to the
    agreed precedence and fallback policy. Do not call profile lookup methods for unusable values.
-2. A missing profile is reported as not found. A hidden profile is reported as found, but its
-   profile editor data is never requested or returned, even when consent is active.
+2. A missing profile is reported as not found. The hidden setting does not affect profile
+   lookup or data release.
 3. Resolve the supplied controller ROR to a registered controller organization. An unknown ROR
    is represented as `controllerFound = false`; it must not be reported as found by default.
 4. Determine consent only when both profile and controller are found, using `FactProfileDataSharingConsent`
    rows linking them. Consent is active if any row is not withdrawn and is not expired. Compare
    expiry inclusively against the current UTC date; a null expiry does not expire.
-5. Return profile data only when consent is active and the profile is not hidden.
+5. Return profile data only when consent is active, regardless of the hidden setting.
 6. Set `consentManagementURL` to the approved placeholder URL in all three language variants.
 7. Retain the existing public profile field mapping where it satisfies the contract and the
    consent policy. Only data intended for public display is included. Absent source values remain
@@ -128,7 +128,7 @@ These decisions were confirmed before implementing behavior; tests encode them.
 | Profile data release | Return data only when consent is active. | Confirmed |
 | Identifier precedence | Prefer ORCID when both ORCID and HETU are supplied; ignore HETU. | Confirmed |
 | Identifier fallback | If ORCID is supplied and does not resolve, stop without trying HETU. Use the HETU-derived username lookup only when ORCID is absent. | Confirmed |
-| Hidden profiles | Report hidden profiles as found, check consent as usual, but withhold profile data even if consent is active. | Confirmed |
+| Hidden profiles | Treat hidden profiles the same as other profiles; active consent is still required. | Revised |
 | Controller ROR lookup | Match bare `controllerROR` against `dim_pid.pid_content` where `pid_type = 'RORID'`, case-insensitively. The corresponding `dim_organization` maps through `fact_organization_general`; URL-form ROR values are not accepted as aliases. | Confirmed |
 | Consent validity | Consent exists when `FactProfileDataSharingConsent` links the profile to the controller organization. It is active when not withdrawn and not expired. Expiry is inclusive through the UTC current date; null expiry means no expiry. If multiple rows exist, any currently valid, non-withdrawn row makes consent active. | Confirmed |
 | Consent target/purpose | Do not filter this endpoint by `DimConsentTarget` or purpose code. | Confirmed |
@@ -144,7 +144,7 @@ The response must not disclose personal data in any scenario where release is no
 | Profile | Controller | Consent | `profileData` | Required response flags/URL |
 |---|---|---|---|---|
 | Not found | Found or not found | N/A | Null | `profileFound=false`; `controllerFound` reflects the ROR lookup; `consentActive=null`; management URL populated |
-| Hidden | Found or not found | Inactive, absent, or active when controller is found | Null | `profileFound=true`; `controllerFound` reflects the ROR lookup; `consentActive` is null if controller is not found, otherwise reflects consent; management URL populated |
+| Hidden | Found or not found | Inactive, absent, or active when controller is found | Public profile data only with active consent | `profileFound=true`; `controllerFound` reflects the ROR lookup; `consentActive` is null if controller is not found, otherwise reflects consent; management URL populated |
 | Found | Not found | N/A | Null | `profileFound=true`; `controllerFound=false`; `consentActive=null`; management URL populated |
 | Found | Found | Inactive / absent | Null | `profileFound=true`; `controllerFound=true`; `consentActive=false`; management URL populated |
 | Found | Found | Active | Public profile data | `profileFound=true`; `controllerFound=true`; `consentActive=true`; management URL populated |
@@ -187,7 +187,8 @@ remaining privacy-log and visibility tests are added.
 - [x] Each supported identifier independently resolves a profile.
 - [x] Both identifiers supplied: ORCID precedence and no HETU fallback after ORCID lookup.
 - [x] Unsupported identifier and blank identifier behavior.
-- [x] Missing/hidden profile; profile-data lookup suppression and response flags.
+- [x] Missing profile; profile-data lookup suppression and response flags.
+- [x] Hidden and visible profiles follow the same consent-gated data release.
 - [x] Registered and unknown ROR behavior, including case normalization for bare IDs.
 - [x] Consent absent, withdrawn, expired, active, and expiry boundary cases.
 - [x] Consent purpose is intentionally not considered.
@@ -201,7 +202,7 @@ remaining privacy-log and visibility tests are added.
 ## Risks and mitigations
 
 - **Consent release:** Incorrectly returning personal data is a privacy risk. The implementation
-  requires active consent and a visible profile before retrieving profile data.
+  requires active consent before retrieving profile data, regardless of the hidden setting.
 - **Public visibility filtering:** Confirm the `forElasticsearch` behavior protects every mapped
   profile item type before considering the work complete.
 - **Generated EF model:** TTV entities are scaffolded. Do not hand-edit generated entities; query
