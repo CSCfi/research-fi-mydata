@@ -418,22 +418,35 @@ namespace api.Tests
             userProfileServiceMock.Verify(s => s.GetUserprofile(It.IsAny<string>()), Times.Never);
         }
 
-        [Fact(DisplayName = "GetProfileDataForPublicApi - hidden profile is found but its data is withheld")]
-        public async Task GetProfileDataForPublicApi_03()
+        [Theory(DisplayName = "GetProfileDataForPublicApi - profile visibility does not affect consent-gated data")]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public async Task GetProfileDataForPublicApi_03(bool hidden, bool consentActive)
         {
-            using var context = CreateInMemoryContext(nameof(GetProfileDataForPublicApi_03));
+            using var context = CreateInMemoryContext($"{nameof(GetProfileDataForPublicApi_03)}_{hidden}_{consentActive}");
             AddController(context);
-            AddConsent(context);
+            AddConsent(context, consentActive: consentActive);
             await context.SaveChangesAsync();
-            var service = CreateService(context, new DimUserProfile { Id = 1, Hidden = true }, CreateProfileEditorData(), out var userProfileServiceMock);
+            var service = CreateService(context, new DimUserProfile { Id = 1, Hidden = hidden, OrcidId = "0000-0000-0000-0001" }, CreateProfileEditorData(), out var userProfileServiceMock);
 
             var response = await service.GetProfileDataForPublicApi(CreateRequest("HETU", "alice"));
 
             Assert.True(response.ProfileFound);
             Assert.True(response.ControllerFound);
-            Assert.Equal(true, response.ConsentActive);
-            Assert.Null(response.ProfileData);
-            userProfileServiceMock.Verify(s => s.GetProfileData(It.IsAny<int>(), It.IsAny<LogUserIdentification>(), true), Times.Never);
+            Assert.Equal(consentActive, response.ConsentActive);
+            if (consentActive)
+            {
+                Assert.Equal("Matti", response.ProfileData.IsNamedBy.FirstName);
+                Assert.Equal("0000-0000-0000-0001", response.ProfileData.PersonIdentifier.PidContent);
+            }
+            else
+            {
+                Assert.Null(response.ProfileData);
+            }
+            userProfileServiceMock.Verify(s => s.GetProfileData(1, It.IsAny<LogUserIdentification>(), true),
+                consentActive ? Times.Once() : Times.Never());
         }
 
         [Fact(DisplayName = "GetProfileDataForPublicApi - maps profile data to contract")]

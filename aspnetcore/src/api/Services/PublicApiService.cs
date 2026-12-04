@@ -78,7 +78,7 @@ namespace api.Services
                     }
             };
 
-            if (!profileFound || dimUserProfile.Hidden || consentActive != true)
+            if (!profileFound || consentActive != true)
             {
                 return response;
             }
