@@ -144,42 +144,77 @@ namespace api.Tests
             serviceMock.Verify(s => s.GetProfileDataForPublicApi(It.IsAny<ProfileDataRequest>()), Times.Never);
         }
 
-        [Theory]
-        [InlineData("orcid", "0000-0000-0000-0001", null, "0000-0000-0000-0001")]
-        [InlineData("ORCID", "0000-0000-0000-0001", "0000-0000-0000-0002", "0000-0000-0000-0002")]
-        [InlineData("HETU", "sensitive-hetu", "0000-0000-0000-0002", "0000-0000-0000-0002")]
-        [InlineData("HETU", "sensitive-hetu", null, "")]
-        public async Task GetProfileData_LogsCompletionWithOrcidAndClientId(string pidType, string pidContent, string responseOrcid, string expectedOrcid)
+        [Fact]
+        public async Task GetProfileData_LogsOrcidButNotHetuTokenOrProfileData()
         {
+            const string token = "shared-token-canary";
+            const string orcid = "0000-0000-0000-0001";
+            const string responseOrcid = "0000-0000-0000-0002";
+            const string hetu = "sensitive-hetu-canary";
+            const string profileData = "private-profile-data-canary";
             Mock<ILogger<PublicApiController>> logger = new Mock<ILogger<PublicApiController>>();
-            PublicApiController controller = CreateController("secret", "secret", out var serviceMock, logger.Object);
+            PublicApiController controller = CreateController(token, token, out var serviceMock, logger.Object);
             controller.HttpContext.Request.Headers["public-api-clientid"] = "test-client";
-            ProfileDataRequest request = CreateRequest(pidContent);
-            request.PersonIdentifiers[0].PidType = pidType;
+            ProfileDataRequest request = CreateRequest(orcid);
+            request.PersonIdentifiers.Add(new Identifier { PidType = "HETU", PidContent = hetu });
             serviceMock.Setup(s => s.GetProfileDataForPublicApi(request)).ReturnsAsync(new ProfileDataResponse
             {
-                ProfileData = responseOrcid == null ? null : new PersonProfileData
+                ProfileData = new PersonProfileData
                 {
-                    PersonIdentifier = new Identifier { PidType = "ORCID", PidContent = responseOrcid }
+                    PersonIdentifier = new Identifier { PidType = "ORCID", PidContent = responseOrcid },
+                    IsNamedBy = new PersonName { FirstName = profileData }
                 }
             });
 
             Assert.IsType<OkObjectResult>(await controller.GetProfileData(request));
 
+            var logEntries = logger.Invocations
+                .Where(invocation => invocation.Method.Name == nameof(ILogger.Log))
+                .Select(invocation => (IReadOnlyList<KeyValuePair<string, object>>)invocation.Arguments[2])
+                .ToList();
+            Assert.Equal(2, logEntries.Count);
+            IReadOnlyList<KeyValuePair<string, object>> completion = Assert.Single(
+                logEntries,
+                state => state.Any(item => item.Value is LogApiInfo info && info.State == LogContent.ActionState.COMPLETE));
+            LogUserIdentification completionUser = Assert.IsType<LogUserIdentification>(
+                completion.Single(item => item.Key == "@LogUserIdentification").Value);
+            Assert.Equal(responseOrcid, completionUser.Orcid);
+
+            foreach (IReadOnlyList<KeyValuePair<string, object>> entry in logEntries)
+            {
+                LogUserIdentification user = Assert.IsType<LogUserIdentification>(entry.Single(item => item.Key == "@LogUserIdentification").Value);
+                LogApiInfo apiInfo = Assert.IsType<LogApiInfo>(entry.Single(item => item.Key == "@LogApiInfo").Value);
+                Assert.Empty(user.KeycloakId);
+                Assert.Empty(user.Ip);
+                Assert.Equal(LogContent.Action.PUBLIC_API_PROFILE_REQUEST, apiInfo.Action);
+                Assert.Contains("test-client", apiInfo.Message);
+                Assert.DoesNotContain(token, apiInfo.Message);
+                Assert.DoesNotContain(hetu, apiInfo.Message);
+                Assert.DoesNotContain(profileData, apiInfo.Message);
+                Assert.DoesNotContain(hetu, user.Orcid);
+            }
+        }
+
+        [Fact]
+        public async Task GetProfileData_LogsRequestOrcidWhenResponseHasNoProfileData()
+        {
+            const string orcid = "0000-0000-0000-0001";
+            Mock<ILogger<PublicApiController>> logger = new Mock<ILogger<PublicApiController>>();
+            PublicApiController controller = CreateController("secret", "secret", out _, logger.Object);
+
+            Assert.IsType<OkObjectResult>(await controller.GetProfileData(CreateRequest(orcid)));
+
             var completion = Assert.Single(logger.Invocations
                 .Where(invocation => invocation.Method.Name == nameof(ILogger.Log))
                 .Select(invocation => (IReadOnlyList<KeyValuePair<string, object>>)invocation.Arguments[2]),
                 state => state.Any(item => item.Value is LogApiInfo info && info.State == LogContent.ActionState.COMPLETE));
-            LogUserIdentification user = Assert.IsType<LogUserIdentification>(completion.Single(item => item.Key == "@LogUserIdentification").Value);
-            LogApiInfo apiInfo = Assert.IsType<LogApiInfo>(completion.Single(item => item.Key == "@LogApiInfo").Value);
-            Assert.Equal(expectedOrcid, user.Orcid);
-            Assert.Equal(LogContent.Action.PUBLIC_API_PROFILE_REQUEST, apiInfo.Action);
-            Assert.Contains("test-client", apiInfo.Message);
-            Assert.DoesNotContain("sensitive-hetu", apiInfo.Message);
+            LogUserIdentification user = Assert.IsType<LogUserIdentification>(
+                completion.Single(item => item.Key == "@LogUserIdentification").Value);
+            Assert.Equal(orcid, user.Orcid);
         }
 
         [Fact]
-        public async Task GetProfileData_DoesNotLogCompletionWhenServiceFails()
+        public async Task GetProfileData_ServiceFailurePropagatesInsteadOfReturningSuccess()
         {
             Mock<ILogger<PublicApiController>> logger = new Mock<ILogger<PublicApiController>>();
             PublicApiController controller = CreateController("secret", "secret", out var serviceMock, logger.Object);
