@@ -107,6 +107,9 @@ don't have to read stale, already-executed plans:
 - Keep the closest relevant README up to date when a change affects a component's purpose,
   behavior, API or contract, runtime requirements, configuration, commands, or deployment. Update
   agent and skill guidance when the workflows or constraints they describe change.
+- Keep [aspnetcore/src/api/README.md](aspnetcore/src/api/README.md) high-level. Document Public
+  API contract behavior and mapping details in
+  [aspnetcore/src/api.PublicApiContracts/README.md](aspnetcore/src/api.PublicApiContracts/README.md).
 - Nullable reference type warnings (CS8632) are silenced repo-wide via `.editorconfig`; don't
   rely on that as license to ignore null-safety, just don't add `#nullable enable` pragmas to
   suppress it further.

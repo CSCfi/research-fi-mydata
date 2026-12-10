@@ -53,6 +53,8 @@ namespace api.Tests.Profiledata
                 Id = 123,
                 Acronym = "dimFundingDecision1 acronym",
                 AmountInEur = 123.45m,
+                AmountInFundingDecisionCurrency = 200.50m,
+                FundingDecisionCurrencyAbbreviation = "USD",
                 DimCallProgrammeId = 1,
                 DimCallProgramme = new DimCallProgramme {
                     Id = 1,

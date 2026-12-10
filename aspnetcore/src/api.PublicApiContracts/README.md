@@ -7,8 +7,12 @@ or other parts of the API.
 
 ## Profile data contract
 
-The public profile response models follow schema version 1.0.6, included in
+The public profile response models follow schema version 1.0.7, included in
 `JsonSchema/Research.fi - profile API end point.schema.json`. The package version is maintained separately in `api.PublicApiContracts.csproj`.
+
+For granted funding, the response uses the EUR amount when available; otherwise it uses the
+funding decision's original amount and currency. An amount of `-1` denotes missing data, while
+zero is retained. An unknown original currency is omitted.
 
 ## Consuming this package
 
