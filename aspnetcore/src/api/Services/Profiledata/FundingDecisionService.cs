@@ -101,6 +101,8 @@ namespace api.Services.Profiledata
                     DimregisteredDatasource_DimOrganization_DimSector_SectorId = ffv.DimRegisteredDataSource.DimOrganization.DimSector.SectorId,
                     Acronym = ffv.DimFundingDecision.Acronym,
                     AmountInEur = ffv.DimFundingDecision.AmountInEur,
+                    AmountInFundingDecisionCurrency = ffv.DimFundingDecision.AmountInFundingDecisionCurrency,
+                    FundingDecisionCurrencyAbbreviation = ffv.DimFundingDecision.FundingDecisionCurrencyAbbreviation,
                     CallProgramNameFi = ffv.DimFundingDecision.DimCallProgramme.NameFi,
                     CallProgramNameEn = ffv.DimFundingDecision.DimCallProgramme.NameEn,
                     CallProgramNameSv = ffv.DimFundingDecision.DimCallProgramme.NameSv,
@@ -239,6 +241,8 @@ namespace api.Services.Profiledata
                     FundingStartYear = fundingDecisionDto.FundingStartYear,
                     FundingEndYear = fundingDecisionDto.FundingEndYear,
                     AmountInEur = fundingDecisionDto.AmountInEur,
+                    AmountInFundingDecisionCurrency = fundingDecisionDto.AmountInFundingDecisionCurrency,
+                    FundingDecisionCurrencyAbbreviation = fundingDecisionDto.FundingDecisionCurrencyAbbreviation,
                     itemMeta = new ProfileEditorItemMeta(
                         id: fundingDecisionDto.Id,
                         type: Constants.ItemMetaTypes.ACTIVITY_FUNDING_DECISION,

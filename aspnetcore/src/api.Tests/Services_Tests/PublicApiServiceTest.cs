@@ -139,7 +139,7 @@ namespace api.Tests
         }
 
         [Fact]
-        public void Contracts_SerializeUsingSchema106NamesAndStringReferenceCodes()
+        public void Contracts_SerializeUsingSchema107NamesAndStringReferenceCodes()
         {
             var identifier = new Identifier { PidType = "DOI", PidContent = "10.1234/example" };
             var data = new PersonProfileData
@@ -268,7 +268,7 @@ namespace api.Tests
                     },
                     fundingDecisions = new List<ProfileEditorFundingDecision>
                     {
-                        new ProfileEditorFundingDecision { ProjectNameEn = "Project", FunderNameEn = "Funder", FundingStartYear = 2019 }
+                        new ProfileEditorFundingDecision { ProjectNameEn = "Project", FunderNameEn = "Funder", FundingStartYear = 2019, AmountInEur = 123.45m }
                     },
                     researchDatasets = new List<ProfileEditorResearchDataset>
                     {
@@ -303,6 +303,44 @@ namespace api.Tests
                     ["PORTAL:URL:EN"] = "https://portal.example/en/"
                 })
                 .Build();
+        }
+
+        [Theory]
+        [InlineData(120, 250, "USD", 120, "EUR")]
+        [InlineData(0, 250, "USD", 0, "EUR")]
+        [InlineData(-1, 250, "USD", 250, "USD")]
+        [InlineData(-1, 0, "USD", 0, "USD")]
+        [InlineData(-1, 250, "", 250, null)]
+        [InlineData(-1, null, "USD", null, null)]
+        [InlineData(-1, -1, "USD", null, null)]
+        public async Task GetPersonProfileData_MapsFundingAmount(int eur, int? original, string currency, int? expectedAmount, string expectedCurrency)
+        {
+            using var context = CreateInMemoryContext(nameof(GetPersonProfileData_MapsFundingAmount));
+            var profileData = CreateProfileEditorData();
+            profileData.activity.fundingDecisions[0].AmountInEur = eur;
+            profileData.activity.fundingDecisions[0].AmountInFundingDecisionCurrency = original;
+            profileData.activity.fundingDecisions[0].FundingDecisionCurrencyAbbreviation = currency;
+            var service = CreateService(context, null, profileData, out _);
+
+            var result = await service.GetPersonProfileData(1, "0000-0000-0000-0001");
+            GrantedFunding funding = Assert.Single(result.HasGrantedFunding);
+            Assert.Equal((decimal?)expectedAmount, funding.GrantedFundingAmount);
+            Assert.Equal(expectedCurrency, funding.GrantedFundingAmountCurrency);
+
+            using JsonDocument document = JsonDocument.Parse(
+                JsonSerializer.Serialize(funding, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+            bool hasAmount = document.RootElement.TryGetProperty("grantedFundingAmount", out JsonElement amount);
+            bool hasCurrency = document.RootElement.TryGetProperty("grantedFundingAmountCurrency", out JsonElement currencyValue);
+            Assert.Equal(expectedAmount.HasValue, hasAmount);
+            Assert.Equal(expectedCurrency != null, hasCurrency);
+            if (expectedAmount.HasValue)
+            {
+                Assert.Equal(expectedAmount.Value, amount.GetDecimal());
+            }
+            if (expectedCurrency != null)
+            {
+                Assert.Equal(expectedCurrency, currencyValue.GetString());
+            }
         }
 
         private static void AddController(TtvContext context, int controllerId = 10, string ror = "029pk6x14")
@@ -520,6 +558,8 @@ namespace api.Tests
             GrantedFunding funding = Assert.Single(data.HasGrantedFunding);
             Assert.Equal("Project", funding.GrantedFundingName.En);
             Assert.Equal("Funder", funding.IsFundedBy.OrganizationName.En);
+            Assert.Equal(123.45m, funding.GrantedFundingAmount);
+            Assert.Equal("EUR", funding.GrantedFundingAmountCurrency);
             Assert.Equal(2019, funding.FundingStartsOn.Year);
             Assert.Equal("2019", funding.FundingStartsOn.DatePartial);
             Assert.Null(funding.FundingEndsOn);

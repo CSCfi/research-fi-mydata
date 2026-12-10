@@ -312,8 +312,19 @@ namespace api.Services
         // TODO: not handled yet: Organization identifiers (OrganizationIdentifier) of the funder.
         private static GrantedFunding ToGrantedFunding(ProfileEditorFundingDecision funding)
         {
+            bool hasEurAmount = funding.AmountInEur != -1;
+            decimal? amount = hasEurAmount ? funding.AmountInEur : funding.AmountInFundingDecisionCurrency;
+            if (amount == -1)
+            {
+                amount = null;
+            }
+
             return new GrantedFunding
             {
+                GrantedFundingAmount = amount,
+                GrantedFundingAmountCurrency = amount == null ? null : hasEurAmount
+                    ? "EUR"
+                    : string.IsNullOrWhiteSpace(funding.FundingDecisionCurrencyAbbreviation) ? null : funding.FundingDecisionCurrencyAbbreviation,
                 FundingStartsOn = ToPartialDate(funding.FundingStartYear),
                 FundingEndsOn = ToPartialDate(funding.FundingEndYear),
                 IsFundedBy = new Organization

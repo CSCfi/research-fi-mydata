@@ -1,6 +1,6 @@
 {
     "description": "",
-    "id": "https://iri.suomi.fi/model/researchfi_publicapi_person/1.0.6/",
+    "id": "https://iri.suomi.fi/model/researchfi_publicapi_person/1.0.7/",
     "type": "object",
     "title": "Research.fi - profile API end point",
     "properties": {
@@ -308,17 +308,17 @@
                 "writtenPublicationIdentifier"
             ],
             "properties": {
-                "writtenPublicationIdentifier": {
-                    "minItems": 1,
-                    "description": "pid_type in ('DOI', 'ISBN', 'URN', 'Handle', )",
-                    "type": "array",
-                    "title": "writtenPublicationIdentifier",
-                    "items": [{
-                        "description": "pid_type in ('DOI', 'ISBN', 'URN', 'Handle', )",
-                        "title": "writtenPublicationIdentifier",
-                        "$ref": "#/properties/identifier"
-                    }]
-                },
+"writtenPublicationIdentifier": {
+    "minItems": 1,
+    "description": "pid_type in ('DOI', 'ISBN', 'URN', 'Handle', )",
+    "type": "array",
+    "title": "writtenPublicationIdentifier",
+    "items": [{
+        "description": "pid_type in ('DOI', 'ISBN', 'URN', 'Handle', )",
+        "title": "writtenPublicationIdentifier",
+        "$ref": "#/properties/identifier"
+    }]
+},
                 "publicationYear": {
                     "description": "",
                     "type": "number",
@@ -709,29 +709,39 @@
             "type": "object",
             "title": "Granted funding",
             "required": [
-                "grantedFundingName",
-                "isFundedBy"
+                "isFundedBy",
+                "grantedFundingName"
             ],
             "properties": {
-                "fundingStartsOn": {
+                "grantedFundingAmount": {
                     "description": "",
-                    "title": "fundingStartsOn",
-                    "$ref": "#/properties/date"
+                    "type": "number",
+                    "title": "grantedFundingAmount"
+                },
+                "grantedFundingAmountCurrency": {
+                    "description": "",
+                    "type": "string",
+                    "title": "grantedFundingAmountCurrency"
                 },
                 "isFundedBy": {
                     "description": "",
                     "title": "isFundedBy",
                     "$ref": "#/properties/organization"
                 },
-                "fundingEndsOn": {
+                "fundingStartsOn": {
                     "description": "",
-                    "title": "fundingEndsOn",
+                    "title": "fundingStartsOn",
                     "$ref": "#/properties/date"
                 },
                 "grantedFundingName": {
                     "description": "",
                     "title": "grantedFundingName",
                     "$ref": "#/properties/language_variant"
+                },
+                "fundingEndsOn": {
+                    "description": "",
+                    "title": "fundingEndsOn",
+                    "$ref": "#/properties/date"
                 }
             }
         },

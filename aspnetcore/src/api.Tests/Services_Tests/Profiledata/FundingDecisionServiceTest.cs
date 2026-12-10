@@ -87,8 +87,8 @@ namespace api.Tests.Profiledata
             Assert.Equal(2019, result[0].FundingStartYear);
             Assert.Equal(2020, result[0].FundingEndYear);
             Assert.Equal(123.45m, result[0].AmountInEur);
-            Assert.Null(result[0].AmountInFundingDecisionCurrency);
-            Assert.Null(result[0].FundingDecisionCurrencyAbbreviation);
+            Assert.Equal(200.50m, result[0].AmountInFundingDecisionCurrency);
+            Assert.Equal("USD", result[0].FundingDecisionCurrencyAbbreviation);
             Assert.Equal("", result[0].Url);
 
             // result[1] from dimFundingDecision2
@@ -221,6 +221,10 @@ namespace api.Tests.Profiledata
             );
             Assert.NotEmpty(result);
             Assert.Equal(2, result.Count);
+            Assert.Equal(200.50m, result[0].AmountInFundingDecisionCurrency);
+            Assert.Equal("USD", result[0].FundingDecisionCurrencyAbbreviation);
+            Assert.Equal(112233.44m, result[1].AmountInFundingDecisionCurrency);
+            Assert.Equal("EUR", result[1].FundingDecisionCurrencyAbbreviation);
         }
     }
 }
