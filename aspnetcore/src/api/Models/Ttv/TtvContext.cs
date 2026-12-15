@@ -3193,27 +3193,9 @@ public partial class TtvContext : DbContext
             entity.Property(e => e.Created)
                 .HasColumnType("datetime")
                 .HasColumnName("created");
-            entity.Property(e => e.DescriptionEn)
-                .HasMaxLength(4000)
-                .HasColumnName("description_en");
-            entity.Property(e => e.DescriptionFi)
-                .HasMaxLength(4000)
-                .HasColumnName("description_fi");
-            entity.Property(e => e.DescriptionSv)
-                .HasMaxLength(4000)
-                .HasColumnName("description_sv");
             entity.Property(e => e.Modified)
                 .HasColumnType("datetime")
                 .HasColumnName("modified");
-            entity.Property(e => e.NameEn)
-                .HasMaxLength(4000)
-                .HasColumnName("name_en");
-            entity.Property(e => e.NameFi)
-                .HasMaxLength(4000)
-                .HasColumnName("name_fi");
-            entity.Property(e => e.NameSv)
-                .HasMaxLength(4000)
-                .HasColumnName("name_sv");
             entity.Property(e => e.SourceDescription)
                 .HasMaxLength(255)
                 .HasColumnName("source_description");
