@@ -59,12 +59,26 @@ namespace api.Controllers
             // Set ORCID ID as a user attribute in Keycloak.
             bool setOrcidAttributeSuccess = await _keycloakAdminApiService.SetOrcidAttributedInKeycloak(kcJwt, this.GetLogUserIdentification());
 
-            _logger.LogInformation(
-                LogContent.MESSAGE_TEMPLATE,
-                this.GetLogUserIdentification(),
-                new LogApiInfo(
-                    action: LogContent.Action.KEYCLOAK_LINK_ORCID,
-                    state: LogContent.ActionState.COMPLETE));
+            if (setOrcidAttributeSuccess)
+            {
+                _logger.LogInformation(
+                    LogContent.MESSAGE_TEMPLATE,
+                    this.GetLogUserIdentification(),
+                    new LogApiInfo(
+                        action: LogContent.Action.KEYCLOAK_LINK_ORCID,
+                        state: LogContent.ActionState.COMPLETE));
+            }
+            else
+            {
+                _logger.LogError(
+                    LogContent.MESSAGE_TEMPLATE,
+                    this.GetLogUserIdentification(),
+                    new LogApiInfo(
+                        action: LogContent.Action.KEYCLOAK_LINK_ORCID,
+                        state: LogContent.ActionState.FAILED,
+                        error: true,
+                        message: "Failed to set the ORCID attribute in Keycloak"));
+            }
             return Ok(new ApiResponse(success: setOrcidAttributeSuccess));
         }
     }
