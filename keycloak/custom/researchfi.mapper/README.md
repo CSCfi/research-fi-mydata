@@ -10,7 +10,7 @@ that ID.
 
 ## Build
 
-The mapper is built in Docker. The `pom.xml` currently targets Java 21 and Keycloak 26.8.0.
+The mapper is built in Docker. The `pom.xml` currently targets Java 21 and Keycloak 26.8.3.
 From this directory, run:
 
 ```sh
