@@ -1,7 +1,7 @@
 #
 # Build container
 #
-FROM --platform=linux/amd64 keycloak/keycloak:26.8.0 AS builder
+FROM --platform=linux/amd64 keycloak/keycloak:26.8.3 AS builder
 ENV KC_HEALTH_ENABLED=true
 ENV KC_METRICS_ENABLED=true
 ENV KC_FEATURES=token-exchange
@@ -21,7 +21,7 @@ RUN /opt/keycloak/bin/kc.sh build --transaction-xa-enabled=false
 #
 # Optimized container
 #
-FROM keycloak/keycloak:26.8.0
+FROM keycloak/keycloak:26.8.3
 
 # Re-enables the deprecated client-initiated account linking (disabled by default).
 ENV KC_SPI_LOGIN_PROTOCOL__OPENID_CONNECT__ALLOW_CLIENT_INITIATED_ACCOUNT_LINKING=true
