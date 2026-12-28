@@ -7,6 +7,10 @@ import behavior. The timestamp-based optimization is complete; see its
 [summary](done/orcid-timestamp-based-import-optimization.md). Do not reimplement
 timestamp propagation or unchanged-item skipping here.
 
+The production-timeout first step is tracked separately in the
+[profile and activities split plan](orcid-import-profile-activities-split.md).
+Recheck date preparation and tracker assumptions below after that split lands.
+
 ## Current status
 
 - Original Phases 0 and 1 are complete: unused navigation includes and dead code

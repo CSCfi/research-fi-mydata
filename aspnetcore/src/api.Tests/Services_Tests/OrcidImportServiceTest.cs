@@ -67,6 +67,19 @@ namespace api.Tests
             }
         }
 
+        private sealed class CommandTextInterceptor : DbCommandInterceptor
+        {
+            public List<string> Commands { get; } = new();
+
+            public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+                DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+                CancellationToken cancellationToken = default)
+            {
+                Commands.Add(command.CommandText);
+                return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+            }
+        }
+
         private const int OrcidDataSourceId = 1;
         private const int UserProfileId = 1;
         private const int KnownPersonId = 1;
@@ -745,6 +758,48 @@ namespace api.Tests
             Assert.Equal(2, await context.DimDates.CountAsync() - datesBefore);
             Assert.Equal(5, education.Inserts);
             Assert.Equal(3, education.Deletes);
+        }
+
+        [Fact]
+        public async Task Import_PersonAndActivitiesSections_AreLoadedSeparatelyAndStatisticsAccumulate()
+        {
+            var interceptor = new CommandTextInterceptor();
+            using var context = CreateContext(nameof(Import_PersonAndActivitiesSections_AreLoadedSeparatelyAndStatisticsAccumulate), interceptor);
+            await SeedRequiredData(context);
+            var service = CreateService(context);
+            var mixedJson = JsonNode.Parse(LoadFixture("other_names.json").Replace(
+                "\"name\": {",
+                "\"name\": { \"last-modified-date\": { \"value\": 1000000001000 },")).AsObject();
+            mixedJson["activities-summary"] = JsonNode.Parse(LoadFixture("education.json"))["activities-summary"].DeepClone();
+            string json = mixedJson.ToJsonString();
+
+            var inserted = await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json, LogId);
+            Assert.Equal(4, inserted.Items);
+            Assert.Equal(0, inserted.Unchanged);
+
+            string personQuery = Assert.Single(interceptor.Commands, c => c.Contains("Insert ORCID person data"));
+            string activitiesQuery = Assert.Single(interceptor.Commands, c => c.Contains("Insert ORCID activities data"));
+            Assert.Contains("JOIN \"dim_name\"", personQuery);
+            Assert.DoesNotContain("JOIN \"dim_education\"", personQuery);
+            Assert.Contains("JOIN \"dim_education\"", activitiesQuery);
+            Assert.DoesNotContain("JOIN \"dim_name\"", activitiesQuery);
+
+            var unchanged = await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json, LogId);
+            Assert.Equal(4, unchanged.Items);
+            Assert.Equal(4, unchanged.Unchanged);
+            Assert.Equal(0, unchanged.Inserts + unchanged.Updates + unchanged.Deletes);
+
+            mixedJson["activities-summary"]["educations"]["affiliation-group"].AsArray().Clear();
+            var educationRemoved = await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, mixedJson.ToJsonString(), LogId);
+            Assert.Equal(3, educationRemoved.Items);
+            Assert.Equal(3, educationRemoved.Unchanged);
+            Assert.Equal(0, educationRemoved.Inserts + educationRemoved.Updates);
+            Assert.Equal(3, educationRemoved.Deletes);
+
+            context.ChangeTracker.Clear();
+            var ffvs = await context.FactFieldValues.Where(ffv => ffv.DimUserProfileId == UserProfileId).ToListAsync();
+            Assert.Equal(3, ffvs.Count(ffv => ffv.DimNameId > 0));
+            Assert.DoesNotContain(ffvs, ffv => ffv.DimEducationId > 0);
         }
 
         [Fact]

@@ -56,7 +56,9 @@ main-record section parsing errors are logged separately.
 Database counts are EF-tracked entity changes saved during the import, including date rows in
 the main import. They are not item counts and exclude database-side cascades and triggers, so
 they need not add up to `items`. Items deleted from the profile count in `db_delete`, not
-`items`. Additional-import duration includes loading and saving funding details; main-import
+`items`. The main import runs in two phases, ORCID `person` and then `activities-summary`. Each
+phase loads only its own ORCID facts, removes deleted items, and saves its changes separately.
+Statistics are captured once per phase and accumulate into one result. Additional-import duration includes loading and saving funding details; main-import
 duration excludes fetching the record and linking TTV publications. Keep both
 `OrcidController` and `WebhookController` completion logs consistent with
 [`OrcidImportStatistics`](aspnetcore/src/api/Models/Orcid/OrcidImportStatistics.cs).

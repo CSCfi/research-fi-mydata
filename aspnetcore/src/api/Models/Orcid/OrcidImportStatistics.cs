@@ -9,8 +9,9 @@ namespace api.Models.Orcid
     public class OrcidImportStatistics
     {
         private readonly List<List<object>> _items = new();
+        private int _capturedItems;
 
-        public int Items => _items.Count + Failed;
+        public int Items => _capturedItems + _items.Count + Failed;
         public int Unchanged { get; private set; }
         public int Failed { get; private set; }
         public int Inserts { get; private set; }
@@ -43,6 +44,7 @@ namespace api.Models.Orcid
             entities.AddRange(values.Where(value => value != null));
         }
 
+        // Can be called once per saved import phase; item and database counts accumulate across calls.
         public void CaptureChanges(TtvContext context, bool countItems = true)
         {
             context.ChangeTracker.DetectChanges();
@@ -57,7 +59,9 @@ namespace api.Models.Orcid
                     entries.Where(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
                         .Select(entry => entry.Entity),
                     ReferenceEqualityComparer.Instance);
-                Unchanged = _items.Count(item => item.All(entity => !changed.Contains(entity)));
+                Unchanged += _items.Count(item => item.All(entity => !changed.Contains(entity)));
+                _capturedItems += _items.Count;
+                _items.Clear();
             }
         }
 

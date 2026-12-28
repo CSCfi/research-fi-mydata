@@ -390,92 +390,117 @@ namespace api.Services
         /*
          * Import ORCID record json into user profile.
          *
+         * The ORCID record is fetched once by the caller, but it is imported in two sections to keep
+         * each database load and save small enough for very large ORCID records:
+         *   1. "person" (names, biography, researcher urls, emails, keywords, external identifiers)
+         *   2. "activities-summary" (educations, employments, works, fundings, research activities)
+         * Each section loads only its own ORCID facts, reconciles and removes them, and saves its changes.
+         * The change tracker is cleared between sections. The sections are committed separately, so if the
+         * activities section fails, the profile section stays imported and the next import reconciles the rest.
+         *
          * For performance improvements, Entity Framework change tracker is disabled when adding new entities in foreach loop.
          *    _ttvContext.ChangeTracker.AutoDetectChangesEnabled = false;
          */
         public async Task<OrcidImportStatistics> ImportOrcidRecordJsonIntoUserProfile(int userprofileId, string orcidRecordJson, LogUserIdentification logUserIdentification)
         {
             OrcidImportStatistics statistics = new();
-            // Add DimDates.
             DateTime currentDateTime = _utilityService.GetCurrentDateTime();
+            int orcidRegisteredDataSourceId = _dataSourceHelperService.DimRegisteredDataSourceId_ORCID;
+
+            await ImportOrcidPersonSection(userprofileId, orcidRecordJson, orcidRegisteredDataSourceId, currentDateTime, logUserIdentification, statistics);
+            _ttvContext.ChangeTracker.Clear(); // Detach profile section entities before loading activities
+
+            // DimDates are needed only by activities.
             await AddDimDates(orcidRecordJson, currentDateTime, logUserIdentification, statistics);
             _ttvContext.ChangeTracker.Clear(); // Detach tracked DimDate entities to free memory
 
-            // Get ORCID registered data source id.
-            int orcidRegisteredDataSourceId = _dataSourceHelperService.DimRegisteredDataSourceId_ORCID;
+            await ImportOrcidActivitiesSection(userprofileId, orcidRecordJson, orcidRegisteredDataSourceId, currentDateTime, logUserIdentification, statistics);
 
-            // Get DimUserProfile and related entities
-            string queryTag = $"Insert ORCID data, dim_user_profile.id={userprofileId}";
-            DimUserProfile dimUserProfile = await _ttvContext.DimUserProfiles.TagWith(queryTag).Where(dup => dup.Id == userprofileId)
+            return statistics;
+        }
+
+        /*
+         * Load user profile with ORCID facts of the "person" section only.
+         */
+        private Task<DimUserProfile> GetUserProfileWithOrcidPersonData(int userprofileId, int orcidRegisteredDataSourceId)
+        {
+            string queryTag = $"Insert ORCID person data, dim_user_profile.id={userprofileId}";
+            return _ttvContext.DimUserProfiles.TagWith(queryTag).Where(dup => dup.Id == userprofileId)
                 .Include(dup => dup.DimFieldDisplaySettings)
-                // DimKnownPerson
                 .Include(dup => dup.DimKnownPerson)
-                // DimRegisteredDataSource
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
-                    .ThenInclude(ffv => ffv.DimRegisteredDataSource)
-                // DimName
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
+                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                    (ffv.DimNameId > 0 || ffv.DimWebLinkId > 0 || ffv.DimResearcherDescriptionId > 0 ||
+                     ffv.DimEmailAddrressId > 0 || ffv.DimKeywordId > 0 || ffv.DimPidId > 0)))
                     .ThenInclude(ffv => ffv.DimName)
-                // DimWebLink
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
+                .Include(dup => dup.FactFieldValues)
                     .ThenInclude(ffv => ffv.DimWebLink)
-                // DimFundingDecision
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
-                    .ThenInclude(ffv => ffv.DimFundingDecision)
-                // DimProfileOnlyFundingDecision
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
-                    .ThenInclude(ffv => ffv.DimProfileOnlyFundingDecision)
-                        .ThenInclude(fd => fd.DimWebLinks)
-                // DimProfileOnlyDataset
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
-                    .ThenInclude(ffv => ffv.DimProfileOnlyDataset)
-                        .ThenInclude(ds => ds.DimWebLinks)
-                // DimProfileOnlyResearchActivity
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
-                    .ThenInclude(ffv => ffv.DimProfileOnlyResearchActivity)
-                        .ThenInclude(ra => ra.DimWebLinks)
-                // DimProfileOnlyPublication
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
-                    .ThenInclude(ffv => ffv.DimProfileOnlyPublication)
-                // DimPid
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
+                .Include(dup => dup.FactFieldValues)
+                    .ThenInclude(ffv => ffv.DimResearcherDescription)
+                .Include(dup => dup.FactFieldValues)
+                    .ThenInclude(ffv => ffv.DimEmailAddrress)
+                .Include(dup => dup.FactFieldValues)
+                    .ThenInclude(ffv => ffv.DimKeyword)
+                .Include(dup => dup.FactFieldValues)
                     .ThenInclude(ffv => ffv.DimPid)
-                // DimPidIdOrcidPutCodeNavigation
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
+                .Include(dup => dup.FactFieldValues)
                     .ThenInclude(ffv => ffv.DimPidIdOrcidPutCodeNavigation)
-                // DimResearchActivity
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
-                    .ThenInclude(ffv => ffv.DimResearchActivity)
-                // DimEducation
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
+                .FirstOrDefaultAsync();
+        }
+
+        /*
+         * Load user profile with ORCID facts of the "activities-summary" section only.
+         */
+        private Task<DimUserProfile> GetUserProfileWithOrcidActivityData(int userprofileId, int orcidRegisteredDataSourceId)
+        {
+            string queryTag = $"Insert ORCID activities data, dim_user_profile.id={userprofileId}";
+            return _ttvContext.DimUserProfiles.TagWith(queryTag).Where(dup => dup.Id == userprofileId)
+                .Include(dup => dup.DimFieldDisplaySettings)
+                .Include(dup => dup.DimKnownPerson)
+                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                    (ffv.DimEducationId > 0 || ffv.DimAffiliationId > 0 || ffv.DimProfileOnlyPublicationId > 0 ||
+                     ffv.DimProfileOnlyDatasetId > 0 || ffv.DimProfileOnlyResearchActivityId > 0 || ffv.DimProfileOnlyFundingDecisionId > 0)))
+                    .ThenInclude(ffv => ffv.DimPidIdOrcidPutCodeNavigation)
+                .Include(dup => dup.FactFieldValues)
                     .ThenInclude(ffv => ffv.DimEducation)
                         .ThenInclude(de => de.DimStartDateNavigation)
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
+                .Include(dup => dup.FactFieldValues)
                     .ThenInclude(ffv => ffv.DimEducation)
                         .ThenInclude(de => de.DimEndDateNavigation)
-                // DimAffiliation
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
+                .Include(dup => dup.FactFieldValues)
                     .ThenInclude(ffv => ffv.DimAffiliation)
                         .ThenInclude(da => da.StartDateNavigation)
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
+                .Include(dup => dup.FactFieldValues)
                     .ThenInclude(ffv => ffv.DimAffiliation)
                         .ThenInclude(da => da.EndDateNavigation)
-                // DimTelephoneNumber
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
-                    .ThenInclude(ffv => ffv.DimTelephoneNumber)
-                // DimEmailAddrress
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
-                    .ThenInclude(ffv => ffv.DimEmailAddrress)
-                // DimResearcherDescription
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
-                    .ThenInclude(ffv => ffv.DimResearcherDescription)
-                // DimIdentifierlessData
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
+                .Include(dup => dup.FactFieldValues)
+                    .ThenInclude(ffv => ffv.DimProfileOnlyPublication)
+                .Include(dup => dup.FactFieldValues)
+                    .ThenInclude(ffv => ffv.DimProfileOnlyDataset)
+                        .ThenInclude(ds => ds.DimWebLinks)
+                .Include(dup => dup.FactFieldValues)
+                    .ThenInclude(ffv => ffv.DimProfileOnlyResearchActivity)
+                        .ThenInclude(ra => ra.DimWebLinks)
+                .Include(dup => dup.FactFieldValues)
+                    .ThenInclude(ffv => ffv.DimProfileOnlyFundingDecision)
+                        .ThenInclude(fd => fd.DimWebLinks)
+                .Include(dup => dup.FactFieldValues)
                     .ThenInclude(ffv => ffv.DimIdentifierlessData)
                         .ThenInclude(did => did.InverseDimIdentifierlessData) // DimIdentifierlessData can have a child entity.
-                // DimKeyword
-                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId))
-                    .ThenInclude(ffv => ffv.DimKeyword).FirstOrDefaultAsync();
+                .FirstOrDefaultAsync();
+        }
+
+        /*
+         * Import ORCID "person" section into user profile and save.
+         */
+        private async Task ImportOrcidPersonSection(
+            int userprofileId,
+            string orcidRecordJson,
+            int orcidRegisteredDataSourceId,
+            DateTime currentDateTime,
+            LogUserIdentification logUserIdentification,
+            OrcidImportStatistics statistics)
+        {
+            DimUserProfile dimUserProfile = await GetUserProfileWithOrcidPersonData(userprofileId, orcidRegisteredDataSourceId);
 
             // Helper object to store processed IDs, used when deciding what data needs to be removed.
             OrcidImportHelper orcidImportHelper = new();
@@ -1078,6 +1103,133 @@ namespace api.Services
             }
             _ttvContext.ChangeTracker.AutoDetectChangesEnabled = true;
             externalIdentifiers = null;
+
+
+            try
+            {
+                _ttvContext.ChangeTracker.AutoDetectChangesEnabled = false;
+
+                // Remove names, which user has deleted in ORCID
+                List<FactFieldValue> removableFfvDimNames =
+                    dimUserProfile.FactFieldValues.Where(ffv =>
+                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        ffv.DimNameId > 0 &&
+                        !orcidImportHelper.dimNameIds.Contains(ffv.DimNameId)).ToList();
+                foreach (FactFieldValue removableFfvDimName in removableFfvDimNames.Distinct())
+                {
+                    _ttvContext.FactFieldValues.Remove(removableFfvDimName);
+                    _ttvContext.DimNames.Remove(removableFfvDimName.DimName);
+                    if (removableFfvDimName.DimPidIdOrcidPutCode > 0)
+                    {
+                        _ttvContext.DimPids.Remove(removableFfvDimName.DimPidIdOrcidPutCodeNavigation);
+                    }
+                }
+
+                // Remove web links, which user has deleted in ORCID
+                List<FactFieldValue> removableFfvWebLinks =
+                    dimUserProfile.FactFieldValues.Where(ffv =>
+                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        ffv.DimWebLinkId > 0 &&
+                        !orcidImportHelper.dimWebLinkIds.Contains(ffv.DimWebLinkId)).ToList();
+                foreach (FactFieldValue removableFfvWebLink in removableFfvWebLinks.Distinct())
+                {
+                    _ttvContext.FactFieldValues.Remove(removableFfvWebLink);
+                    _ttvContext.DimWebLinks.Remove(removableFfvWebLink.DimWebLink);
+                    if (removableFfvWebLink.DimPidIdOrcidPutCode > 0)
+                    {
+                        _ttvContext.DimPids.Remove(removableFfvWebLink.DimPidIdOrcidPutCodeNavigation);
+                    }
+                }
+
+                // Remove researcher descriptions, which user has deleted in ORCID
+                List<FactFieldValue> removableFfvResearcherDescriptions =
+                    dimUserProfile.FactFieldValues.Where(ffv =>
+                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        ffv.DimResearcherDescriptionId > 0 &&
+                        !orcidImportHelper.dimResearcherDescriptionIds.Contains(ffv.DimResearcherDescriptionId)).ToList();
+                foreach (FactFieldValue removableFfvResearcherDescription in removableFfvResearcherDescriptions.Distinct())
+                {
+                    _ttvContext.FactFieldValues.Remove(removableFfvResearcherDescription);
+                    _ttvContext.DimResearcherDescriptions.Remove(removableFfvResearcherDescription.DimResearcherDescription);
+                    if (removableFfvResearcherDescription.DimPidIdOrcidPutCode > 0)
+                    {
+                        _ttvContext.DimPids.Remove(removableFfvResearcherDescription.DimPidIdOrcidPutCodeNavigation);
+                    }
+                }
+
+                // Remove email addresses, which user has deleted in ORCID
+                List<FactFieldValue> removableFfvEmails =
+                    dimUserProfile.FactFieldValues.Where(ffv =>
+                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        ffv.DimEmailAddrressId > 0 &&
+                        !orcidImportHelper.dimEmailAddressIds.Contains(ffv.DimEmailAddrressId)).ToList();
+                foreach (FactFieldValue removableFfvEmail in removableFfvEmails.Distinct())
+                {
+                    _ttvContext.FactFieldValues.Remove(removableFfvEmail);
+                    _ttvContext.DimEmailAddrresses.Remove(removableFfvEmail.DimEmailAddrress);
+                    if (removableFfvEmail.DimPidIdOrcidPutCode > 0)
+                    {
+                        _ttvContext.DimPids.Remove(removableFfvEmail.DimPidIdOrcidPutCodeNavigation);
+                    }
+                }
+
+                // Remove keywords, which user has deleted in ORCID
+                List<FactFieldValue> removableFfvKeywords =
+                    dimUserProfile.FactFieldValues.Where(ffv =>
+                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        ffv.DimKeywordId > 0 &&
+                        !orcidImportHelper.dimKeywordIds.Contains(ffv.DimKeywordId)).ToList();
+                foreach (FactFieldValue removableFfvKeyword in removableFfvKeywords.Distinct())
+                {
+                    _ttvContext.FactFieldValues.Remove(removableFfvKeyword);
+                    _ttvContext.DimKeywords.Remove(removableFfvKeyword.DimKeyword);
+                    if (removableFfvKeyword.DimPidIdOrcidPutCode > 0)
+                    {
+                        _ttvContext.DimPids.Remove(removableFfvKeyword.DimPidIdOrcidPutCodeNavigation);
+                    }
+                }
+
+                // Remove external identifiers, which user has deleted in ORCID
+                List<FactFieldValue> removableFfvExternalIdentifiers =
+                    dimUserProfile.FactFieldValues.Where(ffv =>
+                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        ffv.DimPidId > 0 &&
+                        !orcidImportHelper.dimPidIds.Contains(ffv.DimPidId)).ToList();
+                foreach (FactFieldValue removableFfvExternalIdentifier in removableFfvExternalIdentifiers.Distinct())
+                {
+                    _ttvContext.FactFieldValues.Remove(removableFfvExternalIdentifier);
+                    _ttvContext.DimPids.Remove(removableFfvExternalIdentifier.DimPid);
+                    if (removableFfvExternalIdentifier.DimPidIdOrcidPutCode > 0)
+                    {
+                        _ttvContext.DimPids.Remove(removableFfvExternalIdentifier.DimPidIdOrcidPutCodeNavigation);
+                    }
+                }
+            }
+            finally
+            {
+                _ttvContext.ChangeTracker.AutoDetectChangesEnabled = true;
+            }
+
+            statistics.CaptureChanges(_ttvContext);
+            await _ttvContext.SaveChangesAsync();
+        }
+
+        /*
+         * Import ORCID "activities-summary" section into user profile and save.
+         * DimDates must be added before calling this.
+         */
+        private async Task ImportOrcidActivitiesSection(
+            int userprofileId,
+            string orcidRecordJson,
+            int orcidRegisteredDataSourceId,
+            DateTime currentDateTime,
+            LogUserIdentification logUserIdentification,
+            OrcidImportStatistics statistics)
+        {
+            DimUserProfile dimUserProfile = await GetUserProfileWithOrcidActivityData(userprofileId, orcidRegisteredDataSourceId);
+
+            // Helper object to store processed IDs, used when deciding what data needs to be removed.
+            OrcidImportHelper orcidImportHelper = new();
 
 
 
@@ -2334,102 +2486,6 @@ namespace api.Services
             try
             {
                 _ttvContext.ChangeTracker.AutoDetectChangesEnabled = false;
-                
-                // Remove names, which user has deleted in ORCID
-                List<FactFieldValue> removableFfvDimNames =
-                    dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
-                        ffv.DimNameId > 0 &&
-                        !orcidImportHelper.dimNameIds.Contains(ffv.DimNameId)).ToList();
-                foreach (FactFieldValue removableFfvDimName in removableFfvDimNames.Distinct())
-                {
-                    _ttvContext.FactFieldValues.Remove(removableFfvDimName);
-                    _ttvContext.DimNames.Remove(removableFfvDimName.DimName);
-                    if (removableFfvDimName.DimPidIdOrcidPutCode > 0)
-                    {
-                        _ttvContext.DimPids.Remove(removableFfvDimName.DimPidIdOrcidPutCodeNavigation);
-                    }
-                }
-
-                // Remove web links, which user has deleted in ORCID
-                List<FactFieldValue> removableFfvWebLinks =
-                    dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
-                        ffv.DimWebLinkId > 0 &&
-                        !orcidImportHelper.dimWebLinkIds.Contains(ffv.DimWebLinkId)).ToList();
-                foreach (FactFieldValue removableFfvWebLink in removableFfvWebLinks.Distinct())
-                {
-                    _ttvContext.FactFieldValues.Remove(removableFfvWebLink);
-                    _ttvContext.DimWebLinks.Remove(removableFfvWebLink.DimWebLink);
-                    if (removableFfvWebLink.DimPidIdOrcidPutCode > 0)
-                    {
-                        _ttvContext.DimPids.Remove(removableFfvWebLink.DimPidIdOrcidPutCodeNavigation);
-                    }
-                }
-
-                // Remove researcher descriptions, which user has deleted in ORCID
-                List<FactFieldValue> removableFfvResearcherDescriptions =
-                    dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
-                        ffv.DimResearcherDescriptionId > 0 &&
-                        !orcidImportHelper.dimResearcherDescriptionIds.Contains(ffv.DimResearcherDescriptionId)).ToList();
-                foreach (FactFieldValue removableFfvResearcherDescription in removableFfvResearcherDescriptions.Distinct())
-                {
-                    _ttvContext.FactFieldValues.Remove(removableFfvResearcherDescription);
-                    _ttvContext.DimResearcherDescriptions.Remove(removableFfvResearcherDescription.DimResearcherDescription);
-                    if (removableFfvResearcherDescription.DimPidIdOrcidPutCode > 0)
-                    {
-                        _ttvContext.DimPids.Remove(removableFfvResearcherDescription.DimPidIdOrcidPutCodeNavigation);
-                    }
-                }
-
-                // Remove email addresses, which user has deleted in ORCID
-                List<FactFieldValue> removableFfvEmails =
-                    dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
-                        ffv.DimEmailAddrressId > 0 &&
-                        !orcidImportHelper.dimEmailAddressIds.Contains(ffv.DimEmailAddrressId)).ToList();
-                foreach (FactFieldValue removableFfvEmail in removableFfvEmails.Distinct())
-                {
-                    _ttvContext.FactFieldValues.Remove(removableFfvEmail);
-                    _ttvContext.DimEmailAddrresses.Remove(removableFfvEmail.DimEmailAddrress);
-                    if (removableFfvEmail.DimPidIdOrcidPutCode > 0)
-                    {
-                        _ttvContext.DimPids.Remove(removableFfvEmail.DimPidIdOrcidPutCodeNavigation);
-                    }
-                }
-
-                // Remove keywords, which user has deleted in ORCID
-                List<FactFieldValue> removableFfvKeywords =
-                    dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
-                        ffv.DimKeywordId > 0 &&
-                        !orcidImportHelper.dimKeywordIds.Contains(ffv.DimKeywordId)).ToList();
-                foreach (FactFieldValue removableFfvKeyword in removableFfvKeywords.Distinct())
-                {
-                    _ttvContext.FactFieldValues.Remove(removableFfvKeyword);
-                    _ttvContext.DimKeywords.Remove(removableFfvKeyword.DimKeyword);
-                    if (removableFfvKeyword.DimPidIdOrcidPutCode > 0)
-                    {
-                        _ttvContext.DimPids.Remove(removableFfvKeyword.DimPidIdOrcidPutCodeNavigation);
-                    }
-                }
-
-                // Remove external identifiers, which user has deleted in ORCID
-                List<FactFieldValue> removableFfvExternalIdentifiers =
-                    dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
-                        ffv.DimPidId > 0 &&
-                        !orcidImportHelper.dimPidIds.Contains(ffv.DimPidId)).ToList();
-                foreach (FactFieldValue removableFfvExternalIdentifier in removableFfvExternalIdentifiers.Distinct())
-                {
-                    _ttvContext.FactFieldValues.Remove(removableFfvExternalIdentifier);
-                    _ttvContext.DimPids.Remove(removableFfvExternalIdentifier.DimPid);
-                    if (removableFfvExternalIdentifier.DimPidIdOrcidPutCode > 0)
-                    {
-                        _ttvContext.DimPids.Remove(removableFfvExternalIdentifier.DimPidIdOrcidPutCodeNavigation);
-                    }
-                }
 
                 // Remove educations, which user has deleted in ORCID
                 List<FactFieldValue> removableFfvEducations =
@@ -2552,8 +2608,6 @@ namespace api.Services
 
             statistics.CaptureChanges(_ttvContext);
             await _ttvContext.SaveChangesAsync();
-
-            return statistics;
         }
 
 
