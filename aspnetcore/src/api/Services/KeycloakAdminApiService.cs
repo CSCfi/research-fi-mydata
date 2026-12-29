@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -23,6 +24,34 @@ namespace api.Services
         public IConfiguration Configuration { get; }
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly ILogger<KeycloakAdminApiService> _logger;
+
+        private void LogAdminApiFailure(
+            LogUserIdentification logUserIdentification,
+            string action,
+            HttpStatusCode? statusCode = null,
+            Exception exception = null)
+        {
+            string message = statusCode.HasValue
+                ? $"HTTP {(int)statusCode.Value} {statusCode.Value}"
+                : "Keycloak Admin API request failed before receiving a response";
+            LogApiInfo logApiInfo = new(
+                action: action,
+                state: LogContent.ActionState.FAILED,
+                error: true,
+                message: message)
+            {
+                HttpStatusCode = statusCode.HasValue ? (int)statusCode.Value : null
+            };
+
+            if (exception == null)
+            {
+                _logger.LogError(LogContent.MESSAGE_TEMPLATE, logUserIdentification, logApiInfo);
+            }
+            else
+            {
+                _logger.LogError(exception, LogContent.MESSAGE_TEMPLATE, logUserIdentification, logApiInfo);
+            }
+        }
 
         public KeycloakAdminApiService(ITokenService tokenService, IConfiguration configuration,
             IHttpClientFactory httpClientFactory, ILogger<KeycloakAdminApiService> logger)
@@ -65,11 +94,16 @@ namespace api.Services
 
             HttpClient keycloakAdminApiHttpClient = _httpClientFactory.CreateClient("keycloakClient");
             HttpRequestMessage request = new(method: HttpMethod.Get, requestUri: keycloakUserId);
-            HttpResponseMessage response = await keycloakAdminApiHttpClient.SendAsync(request);
             try
             {
-                response.EnsureSuccessStatusCode();
+                using HttpResponseMessage response = await keycloakAdminApiHttpClient.SendAsync(request);
+                if (!response.IsSuccessStatusCode)
+                {
+                    LogAdminApiFailure(logUserIdentification, LogContent.Action.KEYCLOAK_GET_RAW_USER_DATA, response.StatusCode);
+                    return "";
+                }
 
+                string responseBody = await response.Content.ReadAsStringAsync();
                 _logger.LogInformation(
                     LogContent.MESSAGE_TEMPLATE,
                     logUserIdentification,
@@ -77,17 +111,23 @@ namespace api.Services
                         action: LogContent.Action.KEYCLOAK_GET_RAW_USER_DATA,
                         state: LogContent.ActionState.COMPLETE));
 
-                return await response.Content.ReadAsStringAsync();
+                return responseBody;
             }
-            catch (HttpRequestException)
+            catch (HttpRequestException exception)
             {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
+                LogAdminApiFailure(
                     logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.KEYCLOAK_GET_RAW_USER_DATA,
-                        state: LogContent.ActionState.FAILED,
-                        error: true));
+                    LogContent.Action.KEYCLOAK_GET_RAW_USER_DATA,
+                    exception.StatusCode,
+                    exception);
+                return "";
+            }
+            catch (OperationCanceledException exception)
+            {
+                LogAdminApiFailure(
+                    logUserIdentification,
+                    LogContent.Action.KEYCLOAK_GET_RAW_USER_DATA,
+                    exception: exception);
                 return "";
             }
         }
@@ -109,10 +149,14 @@ namespace api.Services
             HttpClient keycloakAdminApiHttpClient = _httpClientFactory.CreateClient("keycloakClient");
             HttpRequestMessage request = new(method: HttpMethod.Put, requestUri: keycloakUserId);
             request.Content = new StringContent(keycloakUserModelSerialized, Encoding.UTF8, "application/json");
-            HttpResponseMessage response = await keycloakAdminApiHttpClient.SendAsync(request);
             try
             {
-                response.EnsureSuccessStatusCode();
+                using HttpResponseMessage response = await keycloakAdminApiHttpClient.SendAsync(request);
+                if (!response.IsSuccessStatusCode)
+                {
+                    LogAdminApiFailure(logUserIdentification, LogContent.Action.KEYCLOAK_SET_ORCID_ATTRIBUTE, response.StatusCode);
+                    return false;
+                }
 
                 _logger.LogInformation(
                     LogContent.MESSAGE_TEMPLATE,
@@ -123,16 +167,21 @@ namespace api.Services
 
                 return true;
             }
-            catch (HttpRequestException)
+            catch (HttpRequestException exception)
             {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
+                LogAdminApiFailure(
                     logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.KEYCLOAK_SET_ORCID_ATTRIBUTE,
-                        state: LogContent.ActionState.FAILED,
-                        error: true));
-
+                    LogContent.Action.KEYCLOAK_SET_ORCID_ATTRIBUTE,
+                    exception.StatusCode,
+                    exception);
+                return false;
+            }
+            catch (OperationCanceledException exception)
+            {
+                LogAdminApiFailure(
+                    logUserIdentification,
+                    LogContent.Action.KEYCLOAK_SET_ORCID_ATTRIBUTE,
+                    exception: exception);
                 return false;
             }
         }
@@ -172,33 +221,44 @@ namespace api.Services
                 try {
                     keycloakUserDTO = JsonSerializer.Deserialize<KeycloakUserDTO>(keycloakUserDataRaw);
                 }
-                catch (JsonException)
+                catch (JsonException exception)
                 {
-                    _logger.LogError(
+                    _logger.LogError(exception,
                         LogContent.MESSAGE_TEMPLATE,
                         logUserIdentification,
                         new LogApiInfo(
                             action: LogContent.Action.KEYCLOAK_SET_ORCID_ATTRIBUTE,
                             error: true,
                             state: LogContent.ActionState.FAILED,
-                            message: "Failed to parse Keycloak user model JSON: " + keycloakUserDataRaw));
+                            message: "Failed to parse Keycloak user model JSON"));
                     return false;
                 }
 
                 // Search ORCID ID from federated identities list.
                 string orcidId = "";
-                foreach (FederatedIdentity federatedIdentity in keycloakUserDTO.FederatedIdentities)
+                if (keycloakUserDTO?.FederatedIdentities != null)
                 {
-                    if (federatedIdentity.IdentityProvider == "orcid")
+                    foreach (FederatedIdentity federatedIdentity in keycloakUserDTO.FederatedIdentities)
                     {
-                        orcidId = federatedIdentity.UserId;
-                        break;
+                        if (federatedIdentity.IdentityProvider == "orcid")
+                        {
+                            orcidId = federatedIdentity.UserId;
+                            break;
+                        }
                     }
                 }
 
                 // Stop if ORCID ID was not found.
                 if (string.IsNullOrWhiteSpace(orcidId))
                 {
+                    _logger.LogError(
+                        LogContent.MESSAGE_TEMPLATE,
+                        logUserIdentification,
+                        new LogApiInfo(
+                            action: LogContent.Action.KEYCLOAK_SET_ORCID_ATTRIBUTE,
+                            state: LogContent.ActionState.FAILED,
+                            error: true,
+                            message: "No linked ORCID identity was found in the Keycloak user representation"));
                     return false;
                 }
 
@@ -239,10 +299,14 @@ namespace api.Services
 
             HttpClient keycloakAdminApiHttpClient = _httpClientFactory.CreateClient("keycloakClient");
             HttpRequestMessage request = new(method: HttpMethod.Post, requestUri: keycloakUserId + "/logout");
-            HttpResponseMessage response = await keycloakAdminApiHttpClient.SendAsync(request);
             try
             {
-                response.EnsureSuccessStatusCode();
+                using HttpResponseMessage response = await keycloakAdminApiHttpClient.SendAsync(request);
+                if (!response.IsSuccessStatusCode)
+                {
+                    LogAdminApiFailure(logUserIdentification, LogContent.Action.KEYCLOAK_USER_LOGOUT, response.StatusCode);
+                    return false;
+                }
 
                 _logger.LogInformation(
                     LogContent.MESSAGE_TEMPLATE,
@@ -253,16 +317,21 @@ namespace api.Services
 
                 return true;
             }
-            catch (HttpRequestException)
+            catch (HttpRequestException exception)
             {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
+                LogAdminApiFailure(
                     logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.KEYCLOAK_USER_LOGOUT,
-                        error: true,
-                        state: LogContent.ActionState.FAILED));
-
+                    LogContent.Action.KEYCLOAK_USER_LOGOUT,
+                    exception.StatusCode,
+                    exception);
+                return false;
+            }
+            catch (OperationCanceledException exception)
+            {
+                LogAdminApiFailure(
+                    logUserIdentification,
+                    LogContent.Action.KEYCLOAK_USER_LOGOUT,
+                    exception: exception);
                 return false;
             }
         }
@@ -288,10 +357,14 @@ namespace api.Services
 
             HttpClient keycloakAdminApiHttpClient = _httpClientFactory.CreateClient("keycloakClient");
             HttpRequestMessage request = new(method: HttpMethod.Delete, requestUri: keycloakUserId);
-            HttpResponseMessage response = await keycloakAdminApiHttpClient.SendAsync(request);
             try
             {
-                response.EnsureSuccessStatusCode();
+                using HttpResponseMessage response = await keycloakAdminApiHttpClient.SendAsync(request);
+                if (!response.IsSuccessStatusCode)
+                {
+                    LogAdminApiFailure(logUserIdentification, LogContent.Action.KEYCLOAK_USER_DELETE, response.StatusCode);
+                    return false;
+                }
 
                 _logger.LogInformation(
                     LogContent.MESSAGE_TEMPLATE,
@@ -302,16 +375,21 @@ namespace api.Services
 
                 return true;
             }
-            catch (HttpRequestException)
+            catch (HttpRequestException exception)
             {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
+                LogAdminApiFailure(
                     logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.KEYCLOAK_USER_DELETE,
-                        error: true,
-                        state: LogContent.ActionState.FAILED));
-
+                    LogContent.Action.KEYCLOAK_USER_DELETE,
+                    exception.StatusCode,
+                    exception);
+                return false;
+            }
+            catch (OperationCanceledException exception)
+            {
+                LogAdminApiFailure(
+                    logUserIdentification,
+                    LogContent.Action.KEYCLOAK_USER_DELETE,
+                    exception: exception);
                 return false;
             }
         }
