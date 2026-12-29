@@ -16,6 +16,7 @@ namespace api.Services
         Task<bool> LogoutUser(string tokenStr, LogUserIdentification logUserIdentification);
         Task<bool> RemoveUser(string tokenStr, LogUserIdentification logUserIdentification);
         Task<bool> SetOrcidAttributedInKeycloak(JwtSecurityToken jwtFromUser, LogUserIdentification logUserIdentification);
+        Task<bool> RemoveOrcidAttributeAndLogout(string orcidId, LogUserIdentification logUserIdentification);
         Task<bool> UpdateKeycloakUser(string keycloakUserId, string keycloakUserModelSerialized, LogUserIdentification logUserIdentification);
     }
 }

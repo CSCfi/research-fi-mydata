@@ -35,6 +35,7 @@
             public const string KEYCLOAK_USER_DELETE = "Keycloak: user delete";
             public const string KEYCLOAK_USER_LOGOUT = "Keycloak: user logout";
             public const string KEYCLOAK_SET_ORCID_ATTRIBUTE = "Keycloak: set ORCID attribute";
+            public const string KEYCLOAK_REMOVE_ORCID_ATTRIBUTE = "Keycloak: remove ORCID attribute";
             public const string PROFILE_ADD_TTV_DATA = "Profile: add TTV data";
             public const string PROFILE_ADD_TTV_DATA_PUBLICATIONS_BY_DOI = "Profile: add TTV data: match publications by DOI";
             public const string PROFILE_BIOGRAPHY_GENERATE = "Profile: biography: generate";

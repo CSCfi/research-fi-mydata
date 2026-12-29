@@ -1,7 +1,9 @@
 ﻿using System;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Net.Http.Headers;
@@ -137,13 +139,20 @@ namespace api.Services
          * Use name HttpClient "keycloakClient".
          * https://www.keycloak.org/docs-api/latest/rest-api/
          */
-        public async Task<bool> UpdateKeycloakUser(string keycloakUserId, string keycloakUserModelSerialized, LogUserIdentification logUserIdentification)
+        public Task<bool> UpdateKeycloakUser(string keycloakUserId, string keycloakUserModelSerialized, LogUserIdentification logUserIdentification)
+        {
+            return UpdateKeycloakUser(keycloakUserId, keycloakUserModelSerialized, logUserIdentification,
+                LogContent.Action.KEYCLOAK_SET_ORCID_ATTRIBUTE);
+        }
+
+        private async Task<bool> UpdateKeycloakUser(string keycloakUserId, string keycloakUserModelSerialized,
+            LogUserIdentification logUserIdentification, string action)
         {
             _logger.LogInformation(
                 LogContent.MESSAGE_TEMPLATE,
                 logUserIdentification,
                 new LogApiInfo(
-                    action: LogContent.Action.KEYCLOAK_SET_ORCID_ATTRIBUTE,
+                    action: action,
                     state: LogContent.ActionState.START));
 
             HttpClient keycloakAdminApiHttpClient = _httpClientFactory.CreateClient("keycloakClient");
@@ -154,7 +163,7 @@ namespace api.Services
                 using HttpResponseMessage response = await keycloakAdminApiHttpClient.SendAsync(request);
                 if (!response.IsSuccessStatusCode)
                 {
-                    LogAdminApiFailure(logUserIdentification, LogContent.Action.KEYCLOAK_SET_ORCID_ATTRIBUTE, response.StatusCode);
+                    LogAdminApiFailure(logUserIdentification, action, response.StatusCode);
                     return false;
                 }
 
@@ -162,7 +171,7 @@ namespace api.Services
                     LogContent.MESSAGE_TEMPLATE,
                     logUserIdentification,
                     new LogApiInfo(
-                        action: LogContent.Action.KEYCLOAK_SET_ORCID_ATTRIBUTE,
+                        action: action,
                         state: LogContent.ActionState.COMPLETE));
 
                 return true;
@@ -171,7 +180,7 @@ namespace api.Services
             {
                 LogAdminApiFailure(
                     logUserIdentification,
-                    LogContent.Action.KEYCLOAK_SET_ORCID_ATTRIBUTE,
+                    action,
                     exception.StatusCode,
                     exception);
                 return false;
@@ -180,8 +189,104 @@ namespace api.Services
             {
                 LogAdminApiFailure(
                     logUserIdentification,
-                    LogContent.Action.KEYCLOAK_SET_ORCID_ATTRIBUTE,
+                    action,
                     exception: exception);
+                return false;
+            }
+        }
+
+        public async Task<bool> RemoveOrcidAttributeAndLogout(string orcidId, LogUserIdentification logUserIdentification)
+        {
+            const string action = LogContent.Action.KEYCLOAK_REMOVE_ORCID_ATTRIBUTE;
+            HttpClient client = _httpClientFactory.CreateClient("keycloakClient");
+            try
+            {
+                string query = Uri.EscapeDataString($"orcid:{orcidId}");
+                using HttpResponseMessage response = await client.GetAsync($"?q={query}&briefRepresentation=false");
+                if (!response.IsSuccessStatusCode)
+                {
+                    LogAdminApiFailure(logUserIdentification, action, response.StatusCode);
+                    return false;
+                }
+
+                using JsonDocument users = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+                JsonElement matchedUser = default;
+                foreach (JsonElement user in users.RootElement.EnumerateArray())
+                {
+                    if (!user.TryGetProperty("attributes", out JsonElement attributes) ||
+                        attributes.ValueKind == JsonValueKind.Null ||
+                        !attributes.TryGetProperty("orcid", out JsonElement orcids))
+                    {
+                        continue;
+                    }
+
+                    if (!orcids.EnumerateArray().Any(orcid =>
+                        orcid.ValueKind == JsonValueKind.String && orcid.GetString() == orcidId))
+                    {
+                        continue;
+                    }
+
+                    if (matchedUser.ValueKind != JsonValueKind.Undefined)
+                    {
+                        _logger.LogError(LogContent.MESSAGE_TEMPLATE, logUserIdentification,
+                            new LogApiInfo(action: action, state: LogContent.ActionState.FAILED, error: true,
+                                message: "More than one Keycloak user has this ORCID attribute"));
+                        return false;
+                    }
+
+                    matchedUser = user;
+                }
+
+                if (matchedUser.ValueKind == JsonValueKind.Undefined)
+                {
+                    _logger.LogInformation(LogContent.MESSAGE_TEMPLATE, logUserIdentification,
+                        new LogApiInfo(action: action, state: LogContent.ActionState.COMPLETE,
+                            message: "No matching Keycloak ORCID attribute found"));
+                    return true;
+                }
+
+                if (!matchedUser.TryGetProperty("id", out JsonElement id) ||
+                    id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString()))
+                {
+                    throw new JsonException("Matching Keycloak user has no ID");
+                }
+
+                JsonObject representation = JsonNode.Parse(matchedUser.GetRawText()).AsObject();
+                JsonObject attributesUpdate = representation["attributes"].AsObject();
+                attributesUpdate.Remove("orcid");
+                // Keycloak replaces profile attributes on PUT, including these top-level profile fields.
+                JsonObject userUpdate = new()
+                {
+                    ["username"] = representation["username"]?.DeepClone(),
+                    ["firstName"] = representation["firstName"]?.DeepClone(),
+                    ["lastName"] = representation["lastName"]?.DeepClone(),
+                    ["email"] = representation["email"]?.DeepClone(),
+                    ["attributes"] = attributesUpdate.DeepClone()
+                };
+                string keycloakUserId = id.GetString();
+                if (!await UpdateKeycloakUser(Uri.EscapeDataString(keycloakUserId), userUpdate.ToJsonString(),
+                    logUserIdentification, action))
+                {
+                    return false;
+                }
+
+                return await LogoutUserById(keycloakUserId, logUserIdentification);
+            }
+            catch (HttpRequestException exception)
+            {
+                LogAdminApiFailure(logUserIdentification, action, exception.StatusCode, exception);
+                return false;
+            }
+            catch (OperationCanceledException exception)
+            {
+                LogAdminApiFailure(logUserIdentification, action, exception: exception);
+                return false;
+            }
+            catch (Exception exception) when (exception is JsonException or InvalidOperationException)
+            {
+                _logger.LogError(exception, LogContent.MESSAGE_TEMPLATE, logUserIdentification,
+                    new LogApiInfo(action: action, state: LogContent.ActionState.FAILED, error: true,
+                        message: "Unexpected Keycloak user search response"));
                 return false;
             }
         }
@@ -284,6 +389,13 @@ namespace api.Services
          */
         public async Task<bool> LogoutUser(String tokenStr, LogUserIdentification logUserIdentification)
         {
+            JwtSecurityToken jwtFromUser = _tokenService.GetJwtFromString(tokenStr);
+            string keycloakUserId = _tokenService.GetKeycloakUserIdFromJwt(jwtFromUser);
+            return await LogoutUserById(keycloakUserId, logUserIdentification);
+        }
+
+        private async Task<bool> LogoutUserById(string keycloakUserId, LogUserIdentification logUserIdentification)
+        {
             _logger.LogInformation(
                 LogContent.MESSAGE_TEMPLATE,
                 logUserIdentification,
@@ -291,14 +403,8 @@ namespace api.Services
                     action: LogContent.Action.KEYCLOAK_USER_LOGOUT,
                     state: LogContent.ActionState.START));
 
-            // Get jwt from string
-            JwtSecurityToken jwtFromUser = _tokenService.GetJwtFromString(tokenStr);
-
-            // Get Keycloak user id.
-            string keycloakUserId = _tokenService.GetKeycloakUserIdFromJwt(jwtFromUser);
-
             HttpClient keycloakAdminApiHttpClient = _httpClientFactory.CreateClient("keycloakClient");
-            HttpRequestMessage request = new(method: HttpMethod.Post, requestUri: keycloakUserId + "/logout");
+            using HttpRequestMessage request = new(method: HttpMethod.Post, requestUri: Uri.EscapeDataString(keycloakUserId) + "/logout");
             try
             {
                 using HttpResponseMessage response = await keycloakAdminApiHttpClient.SendAsync(request);

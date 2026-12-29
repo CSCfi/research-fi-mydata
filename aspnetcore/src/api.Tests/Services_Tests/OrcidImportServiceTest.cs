@@ -942,7 +942,7 @@ namespace api.Tests
             using var cache = new MemoryCache(new MemoryCacheOptions());
             var controller = new OrcidController(userProfile.Object, api.Object, CreateService(context),
                 logger.Object, Mock.Of<ITokenService>(), environment.Object, cache, queue,
-                provider.GetRequiredService<IServiceScopeFactory>())
+                provider.GetRequiredService<IServiceScopeFactory>(), Mock.Of<IKeycloakAdminApiService>())
             {
                 ControllerContext = new ControllerContext
                 {

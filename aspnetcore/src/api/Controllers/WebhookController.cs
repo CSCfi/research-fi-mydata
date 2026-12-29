@@ -12,6 +12,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using System.Net;
+using System.Net.Http;
 
 namespace api.Controllers
 {
@@ -103,6 +105,15 @@ namespace api.Controllers
             orcidAccessToken = dimUserProfile.OrcidAccessToken;
             dimUserprofileId = dimUserProfile.Id;
 
+            if (string.IsNullOrWhiteSpace(orcidAccessToken))
+            {
+                _logger.LogInformation(LogContent.MESSAGE_TEMPLATE, logUserIdentification,
+                    new LogApiInfo(action: LogContent.Action.ORCID_RECORD_GET_MEMBER_API,
+                        state: LogContent.ActionState.COMPLETE,
+                        message: "Skipping webhook import: no stored ORCID access token"));
+                return NoContent();
+            }
+
             // Get ORCID data in a background task.
             await _taskQueue.QueueBackgroundWorkItemAsync(async token =>
             {
@@ -153,6 +164,16 @@ namespace api.Controllers
                             error: true,
                             message: ex.ToString(),
                             state: LogContent.ActionState.FAILED));
+
+                    if (ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } &&
+                        await localUserProfileService.ClearOrcidTokensIfCurrent(dimUserprofileId, orcidAccessToken))
+                    {
+                        IKeycloakAdminApiService keycloakAdminApi = scope.ServiceProvider.GetRequiredService<IKeycloakAdminApiService>();
+                        if (!await keycloakAdminApi.RemoveOrcidAttributeAndLogout(webhookOrcidId, logUserIdentification))
+                        {
+                            return;
+                        }
+                    }
                 }
 
                 // Import record json into userprofile
