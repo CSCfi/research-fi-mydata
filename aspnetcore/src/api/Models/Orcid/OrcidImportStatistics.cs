@@ -39,6 +39,13 @@ namespace api.Models.Orcid
 
         internal void TrackFailedItem() => Failed++;
 
+        // Item which was found unchanged without loading its entities.
+        internal void TrackUnchangedItem()
+        {
+            _capturedItems++;
+            Unchanged++;
+        }
+
         private static void Add(List<object> entities, params object[] values)
         {
             entities.AddRange(values.Where(value => value != null));

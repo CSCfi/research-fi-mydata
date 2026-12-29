@@ -26,6 +26,9 @@ namespace api.Services
         private readonly IUtilityService _utilityService;
         private readonly ILogger<OrcidImportService> _logger;
 
+        // Maximum number of ORCID works (publications or datasets) loaded and saved at once.
+        public int WorksBatchSize { get; set; } = 500;
+
         public OrcidImportService(
             TtvContext ttvContext, IUserProfileService userProfileService, IOrcidApiService orcidApiService, IOrcidJsonParserService orcidJsonParserService,
             IOrganizationHandlerService organizationHandlerService, IUtilityService utilityService, IDataSourceHelperService dataSourceHelperService, ILogger<OrcidImportService> logger)
@@ -336,10 +339,15 @@ namespace api.Services
 
         private static bool IsOrcidTimestampUnchanged(FactFieldValue factFieldValue, DateTime? lastModifiedDate)
         {
+            return IsOrcidTimestampUnchanged(factFieldValue.Modified, lastModifiedDate);
+        }
+
+        private static bool IsOrcidTimestampUnchanged(DateTime? storedModified, DateTime? lastModifiedDate)
+        {
             return lastModifiedDate.HasValue &&
-                factFieldValue.Modified.HasValue &&
+                storedModified.HasValue &&
                 TryGetSqlDateTimeValue(lastModifiedDate.Value, out DateTime incomingSqlDateTime) &&
-                TryGetSqlDateTimeValue(factFieldValue.Modified.Value, out DateTime storedSqlDateTime) &&
+                TryGetSqlDateTimeValue(storedModified.Value, out DateTime storedSqlDateTime) &&
                 incomingSqlDateTime <= storedSqlDateTime;
         }
 
@@ -390,13 +398,14 @@ namespace api.Services
         /*
          * Import ORCID record json into user profile.
          *
-         * The ORCID record is fetched once by the caller, but it is imported in two sections to keep
+         * The ORCID record is fetched once by the caller, but it is imported in sections to keep
          * each database load and save small enough for very large ORCID records:
          *   1. "person" (names, biography, researcher urls, emails, keywords, external identifiers)
-         *   2. "activities-summary" (educations, employments, works, fundings, research activities)
+         *   2. "activities-summary" except works (educations, employments, fundings, research activities)
+         *   3. works (publications and datasets), in batches. See ImportOrcidWorksSection.
          * Each section loads only its own ORCID facts, reconciles and removes them, and saves its changes.
-         * The change tracker is cleared between sections. The sections are committed separately, so if the
-         * activities section fails, the profile section stays imported and the next import reconciles the rest.
+         * The change tracker is cleared between sections. The sections are committed separately, so if a later
+         * section fails, the earlier sections stay imported and the next import reconciles the rest.
          *
          * For performance improvements, Entity Framework change tracker is disabled when adding new entities in foreach loop.
          *    _ttvContext.ChangeTracker.AutoDetectChangesEnabled = false;
@@ -414,7 +423,27 @@ namespace api.Services
             await AddDimDates(orcidRecordJson, currentDateTime, logUserIdentification, statistics);
             _ttvContext.ChangeTracker.Clear(); // Detach tracked DimDate entities to free memory
 
-            await ImportOrcidActivitiesSection(userprofileId, orcidRecordJson, orcidRegisteredDataSourceId, currentDateTime, logUserIdentification, statistics);
+            OrcidWorks orcidWorks = new();
+            try
+            {
+                orcidWorks = _orcidJsonParserService.GetWorks(orcidRecordJson);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    LogContent.MESSAGE_TEMPLATE,
+                    logUserIdentification,
+                    new LogApiInfo(
+                        action: LogContent.Action.ORCID_RECORD_PARSE,
+                        state: LogContent.ActionState.IN_PROGRESS,
+                        error: true,
+                        message: ex.ToString()));
+            }
+
+            await ImportOrcidActivitiesSection(userprofileId, orcidRecordJson, orcidWorks.ResearchActivities, orcidRegisteredDataSourceId, currentDateTime, logUserIdentification, statistics);
+            _ttvContext.ChangeTracker.Clear(); // Detach activities section entities before importing works
+
+            await ImportOrcidWorksSection(userprofileId, orcidWorks, orcidRegisteredDataSourceId, currentDateTime, logUserIdentification, statistics);
 
             return statistics;
         }
@@ -448,7 +477,8 @@ namespace api.Services
         }
 
         /*
-         * Load user profile with ORCID facts of the "activities-summary" section only.
+         * Load user profile with ORCID facts of the "activities-summary" section, excluding works
+         * (publications and datasets), which are imported in batches by ImportOrcidWorksSection.
          */
         private Task<DimUserProfile> GetUserProfileWithOrcidActivityData(int userprofileId, int orcidRegisteredDataSourceId)
         {
@@ -457,8 +487,8 @@ namespace api.Services
                 .Include(dup => dup.DimFieldDisplaySettings)
                 .Include(dup => dup.DimKnownPerson)
                 .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
-                    (ffv.DimEducationId > 0 || ffv.DimAffiliationId > 0 || ffv.DimProfileOnlyPublicationId > 0 ||
-                     ffv.DimProfileOnlyDatasetId > 0 || ffv.DimProfileOnlyResearchActivityId > 0 || ffv.DimProfileOnlyFundingDecisionId > 0)))
+                    (ffv.DimEducationId > 0 || ffv.DimAffiliationId > 0 ||
+                     ffv.DimProfileOnlyResearchActivityId > 0 || ffv.DimProfileOnlyFundingDecisionId > 0)))
                     .ThenInclude(ffv => ffv.DimPidIdOrcidPutCodeNavigation)
                 .Include(dup => dup.FactFieldValues)
                     .ThenInclude(ffv => ffv.DimEducation)
@@ -472,11 +502,6 @@ namespace api.Services
                 .Include(dup => dup.FactFieldValues)
                     .ThenInclude(ffv => ffv.DimAffiliation)
                         .ThenInclude(da => da.EndDateNavigation)
-                .Include(dup => dup.FactFieldValues)
-                    .ThenInclude(ffv => ffv.DimProfileOnlyPublication)
-                .Include(dup => dup.FactFieldValues)
-                    .ThenInclude(ffv => ffv.DimProfileOnlyDataset)
-                        .ThenInclude(ds => ds.DimWebLinks)
                 .Include(dup => dup.FactFieldValues)
                     .ThenInclude(ffv => ffv.DimProfileOnlyResearchActivity)
                         .ThenInclude(ra => ra.DimWebLinks)
@@ -1221,6 +1246,7 @@ namespace api.Services
         private async Task ImportOrcidActivitiesSection(
             int userprofileId,
             string orcidRecordJson,
+            List<OrcidResearchActivity> orcidWorksResearchActivities,
             int orcidRegisteredDataSourceId,
             DateTime currentDateTime,
             LogUserIdentification logUserIdentification,
@@ -1633,257 +1659,6 @@ namespace api.Services
 
 
 
-            // Works
-            OrcidWorks orcidWorks = new();
-            try
-            {
-                orcidWorks = _orcidJsonParserService.GetWorks(orcidRecordJson);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
-                    logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.ORCID_RECORD_PARSE,
-                        state: LogContent.ActionState.IN_PROGRESS,
-                        error: true,
-                        message: ex.ToString()));
-            }
-
-            // Works => Publication
-            if (orcidWorks.Publications.Count > 0)
-            {
-                // Get DimFieldDisplaySettings for orcid publication
-                DimFieldDisplaySetting dimFieldDisplaySettingsOrcidPublication =
-                    dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dfdsPublication => dfdsPublication.FieldIdentifier == Constants.FieldIdentifiers.ACTIVITY_PUBLICATION_PROFILE_ONLY);
-                Dictionary<int, int> publicationPutCodeCounts = orcidWorks.Publications
-                    .Where(publication => publication.PutCode?.Value.HasValue == true)
-                    .GroupBy(publication => publication.PutCode.Value.Value)
-                    .ToDictionary(group => group.Key, group => group.Count());
-                _ttvContext.ChangeTracker.AutoDetectChangesEnabled = false;
-                foreach (OrcidPublication orcidPublication in orcidWorks.Publications)
-                {
-                    // Check if FactFieldValues contains entry, which points to ORCID put code value in DimProfileOnlyPublication
-                    int? putCode = orcidPublication.PutCode?.Value;
-                    string putCodeValue = orcidPublication.PutCode?.Value.ToString() ?? string.Empty;
-                    List<FactFieldValue> matchingPublications =
-                        dimUserProfile.FactFieldValues.Where(ffv =>
-                            ffv.DimFieldDisplaySettings == dimFieldDisplaySettingsOrcidPublication &&
-                            ffv.DimPidIdOrcidPutCode > 0 &&
-                            ffv.DimPidIdOrcidPutCodeNavigation.PidContent == putCodeValue).ToList();
-                    FactFieldValue factFieldValuesPublication = matchingPublications.FirstOrDefault();
-
-                    if (factFieldValuesPublication != null)
-                    {
-                        if (putCode > 0 &&
-                            publicationPutCodeCounts[putCode.Value] == 1 &&
-                            matchingPublications.Count == 1 &&
-                            IsOrcidTimestampUnchanged(factFieldValuesPublication, orcidPublication.LastModifiedDate))
-                        {
-                            orcidImportHelper.dimProfileOnlyPublicationIds.Add(factFieldValuesPublication.DimProfileOnlyPublicationId);
-                            statistics.TrackItem(factFieldValuesPublication);
-                            continue;
-                        }
-
-                        // Update existing DimProfileOnlyPublication
-                        DimProfileOnlyPublication dimProfileOnlyPublication = factFieldValuesPublication.DimProfileOnlyPublication;
-                        dimProfileOnlyPublication.OrcidWorkType = orcidPublication.Type;
-                        dimProfileOnlyPublication.PublicationName = orcidPublication.PublicationName;
-                        dimProfileOnlyPublication.PublicationYear = orcidPublication.PublicationYear;
-                        dimProfileOnlyPublication.DoiHandle = orcidPublication.Doi;
-                        dimProfileOnlyPublication.Modified = currentDateTime;
-                        // Update existing FactFieldValue
-                        SetOrcidTimestamps(factFieldValuesPublication, orcidPublication.CreatedDate, orcidPublication.LastModifiedDate, currentDateTime);
-                        // Mark as processed
-                        orcidImportHelper.dimProfileOnlyPublicationIds.Add(factFieldValuesPublication.DimProfileOnlyPublicationId);
-                    }
-                    else
-                    {
-                        // Create new DimProfileOnlyPublication
-                        DimProfileOnlyPublication dimProfileOnlyPublication = _userProfileService.GetEmptyDimProfileOnlyPublication();
-                        dimProfileOnlyPublication.OrcidWorkType = orcidPublication.Type;
-                        dimProfileOnlyPublication.PublicationName = orcidPublication.PublicationName;
-                        dimProfileOnlyPublication.PublicationYear = orcidPublication.PublicationYear;
-                        dimProfileOnlyPublication.DoiHandle = orcidPublication.Doi;
-                        dimProfileOnlyPublication.SourceId = Constants.SourceIdentifiers.PROFILE_API;
-                        dimProfileOnlyPublication.DimRegisteredDataSourceId = orcidRegisteredDataSourceId;
-                        dimProfileOnlyPublication.Created = currentDateTime;
-                        _ttvContext.DimProfileOnlyPublications.Add(dimProfileOnlyPublication);
-
-                        // Add publication's ORCID put code into DimPid
-                        DimPid dimPidOrcidPutCodePublication = _userProfileService.GetEmptyDimPid();
-                        dimPidOrcidPutCodePublication.PidContent = orcidPublication.PutCode.GetDbValue();
-                        dimPidOrcidPutCodePublication.PidType = Constants.PidTypes.ORCID_PUT_CODE;
-                        dimPidOrcidPutCodePublication.DimKnownPersonId = dimUserProfile.DimKnownPersonId;
-                        dimPidOrcidPutCodePublication.SourceId = Constants.SourceIdentifiers.PROFILE_API;
-                        _ttvContext.DimPids.Add(dimPidOrcidPutCodePublication);
-
-                        // Create FactFieldValues for orcid publication
-                        factFieldValuesPublication = _userProfileService.GetEmptyFactFieldValue();
-                        factFieldValuesPublication.DimUserProfile = dimUserProfile;
-                        factFieldValuesPublication.DimFieldDisplaySettings = dimFieldDisplaySettingsOrcidPublication;
-                        factFieldValuesPublication.DimRegisteredDataSourceId = orcidRegisteredDataSourceId;
-                        factFieldValuesPublication.DimProfileOnlyPublication = dimProfileOnlyPublication;
-                        factFieldValuesPublication.DimPidIdOrcidPutCodeNavigation = dimPidOrcidPutCodePublication;
-                        SetOrcidTimestamps(factFieldValuesPublication, orcidPublication.CreatedDate, orcidPublication.LastModifiedDate, currentDateTime, isNew: true);
-                        factFieldValuesPublication.Show = _userProfileService.SetFactFieldValuesShow(dimUserProfile, Constants.FieldIdentifiers.ACTIVITY_PUBLICATION_PROFILE_ONLY, logUserIdentification);
-                        _ttvContext.FactFieldValues.Add(factFieldValuesPublication);
-                    }
-                    statistics.TrackItem(factFieldValuesPublication);
-                }
-                _ttvContext.ChangeTracker.AutoDetectChangesEnabled = true;
-            }
-            // Cannot yet set orcidWorks = null
-            orcidWorks.Publications.Clear(); // Clear Publications to free up memory
-            orcidWorks.Publications.TrimExcess();
-
-            // Works => Dataset
-            if (orcidWorks.Datasets.Count > 0)
-            {
-                // Get DimFieldDisplaySettings for orcid dataset
-                DimFieldDisplaySetting dimFieldDisplaySettingsProfileOnlyDataset =
-                    dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dfdsPublication => dfdsPublication.FieldIdentifier == Constants.FieldIdentifiers.ACTIVITY_RESEARCH_DATASET);
-                Dictionary<int, int> datasetPutCodeCounts = orcidWorks.Datasets
-                    .Where(dataset => dataset.PutCode?.Value.HasValue == true)
-                    .GroupBy(dataset => dataset.PutCode.Value.Value)
-                    .ToDictionary(group => group.Key, group => group.Count());
-                _ttvContext.ChangeTracker.AutoDetectChangesEnabled = false;
-                foreach (OrcidDataset orcidDataset in orcidWorks.Datasets)
-                {
-                    // Check if FactFieldValues contains entry, which points to ORCID put code value in DimProfileOnlyDataset
-                    int? putCode = orcidDataset.PutCode?.Value;
-                    string putCodeValue = orcidDataset.PutCode?.Value.ToString() ?? string.Empty;
-                    List<FactFieldValue> matchingDatasets =
-                        dimUserProfile.FactFieldValues.Where(ffv =>
-                            ffv.DimFieldDisplaySettings == dimFieldDisplaySettingsProfileOnlyDataset &&
-                            ffv.DimPidIdOrcidPutCode > 0 &&
-                            ffv.DimPidIdOrcidPutCodeNavigation.PidContent == putCodeValue).ToList();
-                    FactFieldValue factFieldValuesProfileOnlyDataset = matchingDatasets.FirstOrDefault();
-
-                    if (factFieldValuesProfileOnlyDataset != null &&
-                        putCode > 0 &&
-                        datasetPutCodeCounts[putCode.Value] == 1 &&
-                        matchingDatasets.Count == 1 &&
-                        IsOrcidTimestampUnchanged(factFieldValuesProfileOnlyDataset, orcidDataset.LastModifiedDate))
-                    {
-                        orcidImportHelper.dimProfileOnlyDatasetIds.Add(factFieldValuesProfileOnlyDataset.DimProfileOnlyDatasetId);
-                        statistics.TrackItem(factFieldValuesProfileOnlyDataset);
-                        continue;
-                    }
-
-                    DateTime? datasetCreated;
-                    // Data set created
-                    if (orcidDataset.DatasetDate.Year == 0)
-                    {
-                        datasetCreated = null;
-                    }
-                    else
-                    {
-                        int datasetYear = orcidDataset.DatasetDate.Year;
-                        int datasetMonth = (orcidDataset.DatasetDate.Month > 0 ? orcidDataset.DatasetDate.Month : 1);
-                        int datasetDay = (orcidDataset.DatasetDate.Day > 0 ? orcidDataset.DatasetDate.Day : 1);
-                        datasetCreated = new DateTime(year: datasetYear, month: datasetMonth, day: datasetDay);
-                    }
-
-                    if (factFieldValuesProfileOnlyDataset != null)
-                    {
-                        // Update existing DimProfileOnlyDataset
-                        DimProfileOnlyDataset dimProfileOnlyDataset = factFieldValuesProfileOnlyDataset.DimProfileOnlyDataset;
-                        dimProfileOnlyDataset.OrcidWorkType = orcidDataset.Type;
-                        dimProfileOnlyDataset.NameEn = orcidDataset.DatasetName;
-                        dimProfileOnlyDataset.DatasetCreated = datasetCreated;
-                        dimProfileOnlyDataset.Modified = currentDateTime;
-                        // Update existing FactFieldValue
-                        SetOrcidTimestamps(factFieldValuesProfileOnlyDataset, orcidDataset.CreatedDate, orcidDataset.LastModifiedDate, currentDateTime);
-                        // Related DimWebLink
-                        if (!string.IsNullOrWhiteSpace(orcidDataset.Url))
-                        {
-                            // URL exists, add or update DimWebLink
-                            if (dimProfileOnlyDataset.DimWebLinks.Count() == 0)
-                            {
-                                // Add DimWebLink
-                                DimWebLink datasetWebLink = GetDimWebLink(
-                                    url: orcidDataset.Url,
-                                    currentDateTime: currentDateTime,
-                                    dimKnownPerson: dimUserProfile.DimKnownPerson,
-                                    dimProfileOnlyDataset: dimProfileOnlyDataset
-                                );
-                                _ttvContext.DimWebLinks.Add(datasetWebLink);
-                                dimProfileOnlyDataset.DimWebLinks.Add(datasetWebLink);
-                            }
-                            else
-                            {
-                                // Update DimWebLink
-                                DimWebLink datasetWebLink = dimProfileOnlyDataset.DimWebLinks.First();
-                                datasetWebLink.Url = TruncateUrl(orcidDataset.Url);
-                                datasetWebLink.Modified = currentDateTime;
-                            }
-                        }
-                        else
-                        {
-                            // URL does not exist, delete DimWebLink
-                            if (dimProfileOnlyDataset.DimWebLinks.Count() > 0)
-                            {
-                                _ttvContext.DimWebLinks.Remove(dimProfileOnlyDataset.DimWebLinks.First());
-                            }
-                        }
-                        // Mark as processed
-                        orcidImportHelper.dimProfileOnlyDatasetIds.Add(factFieldValuesProfileOnlyDataset.DimProfileOnlyDatasetId);
-                    }
-                    else
-                    {
-                        // Create new DimProfileOnlyDataset
-                        DimProfileOnlyDataset dimProfileOnlyDataset = _userProfileService.GetEmptyDimProfileOnlyDataset();
-                        dimProfileOnlyDataset.OrcidWorkType = orcidDataset.Type;
-                        dimProfileOnlyDataset.NameEn = orcidDataset.DatasetName;
-                        dimProfileOnlyDataset.DatasetCreated = datasetCreated;
-                        dimProfileOnlyDataset.SourceId = Constants.SourceIdentifiers.PROFILE_API;
-                        dimProfileOnlyDataset.DimRegisteredDataSourceId = orcidRegisteredDataSourceId;
-                        dimProfileOnlyDataset.Created = currentDateTime;
-                        // Add related DimWebLink
-                        if (!string.IsNullOrWhiteSpace(orcidDataset.Url))
-                        {
-                            DimWebLink datasetWebLink = GetDimWebLink(
-                                url: orcidDataset.Url,
-                                currentDateTime: currentDateTime,
-                                dimKnownPerson: dimUserProfile.DimKnownPerson,
-                                dimProfileOnlyDataset: dimProfileOnlyDataset
-                            );
-                            _ttvContext.DimWebLinks.Add(datasetWebLink);
-                            dimProfileOnlyDataset.DimWebLinks.Add(datasetWebLink);
-                        }
-                        _ttvContext.DimProfileOnlyDatasets.Add(dimProfileOnlyDataset);
-
-                        // Add dataset's ORCID put code into DimPid
-                        DimPid dimPidOrcidPutCodeDataset = _userProfileService.GetEmptyDimPid();
-                        dimPidOrcidPutCodeDataset.PidContent = orcidDataset.PutCode.GetDbValue();
-                        dimPidOrcidPutCodeDataset.PidType = Constants.PidTypes.ORCID_PUT_CODE;
-                        dimPidOrcidPutCodeDataset.DimKnownPersonId = dimUserProfile.DimKnownPersonId;
-                        dimPidOrcidPutCodeDataset.SourceId = Constants.SourceIdentifiers.PROFILE_API;
-                        _ttvContext.DimPids.Add(dimPidOrcidPutCodeDataset);
-
-                        // Create FactFieldValues for ORCID dataset
-                        factFieldValuesProfileOnlyDataset = _userProfileService.GetEmptyFactFieldValue();
-                        factFieldValuesProfileOnlyDataset.DimUserProfile = dimUserProfile;
-                        factFieldValuesProfileOnlyDataset.DimFieldDisplaySettings = dimFieldDisplaySettingsProfileOnlyDataset;
-                        factFieldValuesProfileOnlyDataset.DimRegisteredDataSourceId = orcidRegisteredDataSourceId;
-                        factFieldValuesProfileOnlyDataset.DimProfileOnlyDataset = dimProfileOnlyDataset;
-                        factFieldValuesProfileOnlyDataset.DimPidIdOrcidPutCodeNavigation = dimPidOrcidPutCodeDataset;
-                        SetOrcidTimestamps(factFieldValuesProfileOnlyDataset, orcidDataset.CreatedDate, orcidDataset.LastModifiedDate, currentDateTime, isNew: true);
-                        factFieldValuesProfileOnlyDataset.Show = _userProfileService.SetFactFieldValuesShow(dimUserProfile, Constants.FieldIdentifiers.ACTIVITY_RESEARCH_DATASET, logUserIdentification);
-                        _ttvContext.FactFieldValues.Add(factFieldValuesProfileOnlyDataset);
-                    }
-                    statistics.TrackItem(factFieldValuesProfileOnlyDataset);
-                }
-                _ttvContext.ChangeTracker.AutoDetectChangesEnabled = true;
-            }
-            // Cannot yet set orcidWorks = null
-            orcidWorks.Datasets.Clear(); // Clear Datasets to free up memory
-            orcidWorks.Datasets.TrimExcess();
-
-
-
             // Funding
             List<OrcidFunding> orcidFundings = new();
             try
@@ -2217,7 +1992,7 @@ namespace api.Services
 
             _ttvContext.ChangeTracker.AutoDetectChangesEnabled = false;
             List<OrcidResearchActivity> researchActivitiesToImport =
-                orcidResearchActivities.Concat(orcidWorks.ResearchActivities).ToList();
+                orcidResearchActivities.Concat(orcidWorksResearchActivities).ToList();
             Dictionary<int, int> researchActivityPutCodeCounts = researchActivitiesToImport
                 .Where(activity => activity.PutCode?.Value.HasValue == true)
                 .GroupBy(activity => activity.PutCode.Value.Value)
@@ -2480,7 +2255,6 @@ namespace api.Services
             }
             _ttvContext.ChangeTracker.AutoDetectChangesEnabled = true;
             orcidResearchActivities = null;
-            orcidWorks = null;
 
 
             try
@@ -2524,40 +2298,6 @@ namespace api.Services
                         _ttvContext.DimIdentifierlessData.RemoveRange(removableFfvAffiliation.DimIdentifierlessData.InverseDimIdentifierlessData);
                         _ttvContext.DimIdentifierlessData.Remove(removableFfvAffiliation.DimIdentifierlessData);
                     }
-                }
-
-                // Remove publications, which user has deleted in ORCID
-                List<FactFieldValue> removableFfvPublications =
-                    dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
-                        ffv.DimProfileOnlyPublicationId > 0 &&
-                        !orcidImportHelper.dimProfileOnlyPublicationIds.Contains(ffv.DimProfileOnlyPublicationId)).ToList();
-                foreach (FactFieldValue removableFfvPublication in removableFfvPublications.Distinct())
-                {
-                    _ttvContext.FactFieldValues.Remove(removableFfvPublication);
-                    _ttvContext.DimProfileOnlyPublications.Remove(removableFfvPublication.DimProfileOnlyPublication);
-                    if (removableFfvPublication.DimPidIdOrcidPutCode > 0)
-                    {
-                        _ttvContext.DimPids.Remove(removableFfvPublication.DimPidIdOrcidPutCodeNavigation);
-                    }
-                }
-
-                // Remove datasets, which user has deleted in ORCID
-                List<FactFieldValue> removableFfvDatasets =
-                    dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
-                        ffv.DimProfileOnlyDatasetId > 0 &&
-                        !orcidImportHelper.dimProfileOnlyDatasetIds.Contains(ffv.DimProfileOnlyDatasetId)).ToList();
-                foreach (FactFieldValue removableFfvDataset in removableFfvDatasets.Distinct())
-                {
-                    _ttvContext.FactFieldValues.Remove(removableFfvDataset);
-                    _ttvContext.DimProfileOnlyDatasets.Remove(removableFfvDataset.DimProfileOnlyDataset);
-                    _ttvContext.DimWebLinks.RemoveRange(removableFfvDataset.DimProfileOnlyDataset.DimWebLinks);
-                    if (removableFfvDataset.DimPidIdOrcidPutCode > 0)
-                    {
-                        _ttvContext.DimPids.Remove(removableFfvDataset.DimPidIdOrcidPutCodeNavigation);
-                    }
-                    
                 }
 
                 // Remove research activities, which user has deleted in ORCID
@@ -2608,6 +2348,467 @@ namespace api.Services
 
             statistics.CaptureChanges(_ttvContext);
             await _ttvContext.SaveChangesAsync();
+        }
+
+
+
+        private sealed record OrcidWorkIndexEntry(int ProfileOnlyId, int DimFieldDisplaySettingsId, int DimPidIdOrcidPutCode, string PutCode, DateTime? Modified);
+
+        /*
+         * Import ORCID works (publications and datasets) into user profile in batches.
+         *
+         * A large ORCID record can contain thousands of works, and loading and saving them all at once can time out.
+         * For each work type, a lightweight index of existing works (put code and timestamp, no related entities) is
+         * loaded first. Works whose ORCID timestamp is unchanged are skipped without loading them. The remaining works
+         * are loaded, imported and saved in batches of WorksBatchSize. Removals are decided only after all ORCID works
+         * have been processed, so data is never removed based on a partial set of works.
+         */
+        private async Task ImportOrcidWorksSection(
+            int userprofileId,
+            OrcidWorks orcidWorks,
+            int orcidRegisteredDataSourceId,
+            DateTime currentDateTime,
+            LogUserIdentification logUserIdentification,
+            OrcidImportStatistics statistics)
+        {
+            OrcidImportHelper orcidImportHelper = new();
+
+            // Works => Publication
+            List<OrcidWorkIndexEntry> publicationIndex = await _ttvContext.FactFieldValues.AsNoTracking()
+                .TagWith($"Get ORCID publication index, dim_user_profile.id={userprofileId}")
+                .Where(ffv => ffv.DimUserProfileId == userprofileId &&
+                    ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                    ffv.DimProfileOnlyPublicationId > 0)
+                .Select(ffv => new OrcidWorkIndexEntry(
+                    ffv.DimProfileOnlyPublicationId,
+                    ffv.DimFieldDisplaySettingsId,
+                    ffv.DimPidIdOrcidPutCode,
+                    ffv.DimPidIdOrcidPutCodeNavigation.PidContent,
+                    ffv.Modified))
+                .ToListAsync();
+            await ImportOrcidWorksInBatches(
+                userprofileId,
+                orcidWorks.Publications,
+                getPutCode: publication => publication.PutCode?.Value,
+                getLastModifiedDate: publication => publication.LastModifiedDate,
+                index: publicationIndex,
+                fieldIdentifier: Constants.FieldIdentifiers.ACTIVITY_PUBLICATION_PROFILE_ONLY,
+                processedIds: orcidImportHelper.dimProfileOnlyPublicationIds,
+                loadUserProfile: ids => GetUserProfileWithOrcidPublications(userprofileId, orcidRegisteredDataSourceId, ids),
+                importItem: (dimUserProfile, publication, putCodeCounts) => ImportOrcidPublication(
+                    dimUserProfile, publication, putCodeCounts, orcidImportHelper, orcidRegisteredDataSourceId, currentDateTime, logUserIdentification, statistics),
+                removeItem: removableFfvPublication =>
+                {
+                    _ttvContext.FactFieldValues.Remove(removableFfvPublication);
+                    _ttvContext.DimProfileOnlyPublications.Remove(removableFfvPublication.DimProfileOnlyPublication);
+                    if (removableFfvPublication.DimPidIdOrcidPutCode > 0)
+                    {
+                        _ttvContext.DimPids.Remove(removableFfvPublication.DimPidIdOrcidPutCodeNavigation);
+                    }
+                },
+                statistics);
+            orcidWorks.Publications.Clear(); // Free up memory
+            orcidWorks.Publications.TrimExcess();
+
+            // Works => Dataset
+            List<OrcidWorkIndexEntry> datasetIndex = await _ttvContext.FactFieldValues.AsNoTracking()
+                .TagWith($"Get ORCID dataset index, dim_user_profile.id={userprofileId}")
+                .Where(ffv => ffv.DimUserProfileId == userprofileId &&
+                    ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                    ffv.DimProfileOnlyDatasetId > 0)
+                .Select(ffv => new OrcidWorkIndexEntry(
+                    ffv.DimProfileOnlyDatasetId,
+                    ffv.DimFieldDisplaySettingsId,
+                    ffv.DimPidIdOrcidPutCode,
+                    ffv.DimPidIdOrcidPutCodeNavigation.PidContent,
+                    ffv.Modified))
+                .ToListAsync();
+            await ImportOrcidWorksInBatches(
+                userprofileId,
+                orcidWorks.Datasets,
+                getPutCode: dataset => dataset.PutCode?.Value,
+                getLastModifiedDate: dataset => dataset.LastModifiedDate,
+                index: datasetIndex,
+                fieldIdentifier: Constants.FieldIdentifiers.ACTIVITY_RESEARCH_DATASET,
+                processedIds: orcidImportHelper.dimProfileOnlyDatasetIds,
+                loadUserProfile: ids => GetUserProfileWithOrcidDatasets(userprofileId, orcidRegisteredDataSourceId, ids),
+                importItem: (dimUserProfile, dataset, putCodeCounts) => ImportOrcidDataset(
+                    dimUserProfile, dataset, putCodeCounts, orcidImportHelper, orcidRegisteredDataSourceId, currentDateTime, logUserIdentification, statistics),
+                removeItem: removableFfvDataset =>
+                {
+                    _ttvContext.FactFieldValues.Remove(removableFfvDataset);
+                    _ttvContext.DimProfileOnlyDatasets.Remove(removableFfvDataset.DimProfileOnlyDataset);
+                    _ttvContext.DimWebLinks.RemoveRange(removableFfvDataset.DimProfileOnlyDataset.DimWebLinks);
+                    if (removableFfvDataset.DimPidIdOrcidPutCode > 0)
+                    {
+                        _ttvContext.DimPids.Remove(removableFfvDataset.DimPidIdOrcidPutCodeNavigation);
+                    }
+                },
+                statistics);
+            orcidWorks.Datasets.Clear(); // Free up memory
+            orcidWorks.Datasets.TrimExcess();
+        }
+
+        /*
+         * Import one type of ORCID works in batches. Each batch loads only the existing facts matching the batch's
+         * put codes, imports the batch, saves and clears the change tracker.
+         */
+        private async Task ImportOrcidWorksInBatches<T>(
+            int userprofileId,
+            List<T> orcidItems,
+            Func<T, int?> getPutCode,
+            Func<T, DateTime?> getLastModifiedDate,
+            List<OrcidWorkIndexEntry> index,
+            int fieldIdentifier,
+            List<int> processedIds,
+            Func<List<int>, Task<DimUserProfile>> loadUserProfile,
+            Action<DimUserProfile, T, Dictionary<int, int>> importItem,
+            Action<FactFieldValue> removeItem,
+            OrcidImportStatistics statistics)
+        {
+            int dimFieldDisplaySettingsId = await _ttvContext.DimFieldDisplaySettings.AsNoTracking()
+                .Where(dfds => dfds.DimUserProfileId == userprofileId && dfds.FieldIdentifier == fieldIdentifier)
+                .Select(dfds => dfds.Id)
+                .FirstOrDefaultAsync();
+            Dictionary<int, int> putCodeCounts = orcidItems
+                .Select(getPutCode)
+                .Where(putCode => putCode.HasValue)
+                .GroupBy(putCode => putCode.Value)
+                .ToDictionary(group => group.Key, group => group.Count());
+            // Same matching criteria as in the item import: field display setting and ORCID put code.
+            ILookup<string, OrcidWorkIndexEntry> indexByPutCode = index
+                .Where(entry => entry.DimFieldDisplaySettingsId == dimFieldDisplaySettingsId && entry.DimPidIdOrcidPutCode > 0)
+                .ToLookup(entry => entry.PutCode);
+
+            HashSet<int> processed = new();
+            List<T> itemsToImport = new();
+            foreach (T item in orcidItems)
+            {
+                int? putCode = getPutCode(item);
+                List<OrcidWorkIndexEntry> matches = indexByPutCode[putCode?.ToString() ?? string.Empty].ToList();
+                if (putCode > 0 &&
+                    putCodeCounts[putCode.Value] == 1 &&
+                    matches.Count == 1 &&
+                    IsOrcidTimestampUnchanged(matches[0].Modified, getLastModifiedDate(item)))
+                {
+                    processed.Add(matches[0].ProfileOnlyId);
+                    statistics.TrackUnchangedItem();
+                    continue;
+                }
+                itemsToImport.Add(item);
+            }
+
+            // Items with the same put code are kept in the same batch.
+            foreach (IGrouping<string, T>[] batch in itemsToImport
+                .GroupBy(item => getPutCode(item)?.ToString() ?? string.Empty)
+                .Chunk(WorksBatchSize))
+            {
+                List<int> ids = batch
+                    .SelectMany(group => indexByPutCode[group.Key])
+                    .Select(entry => entry.ProfileOnlyId)
+                    .Distinct()
+                    .ToList();
+                DimUserProfile dimUserProfile = await loadUserProfile(ids);
+                _ttvContext.ChangeTracker.AutoDetectChangesEnabled = false;
+                try
+                {
+                    foreach (T item in batch.SelectMany(group => group))
+                    {
+                        importItem(dimUserProfile, item, putCodeCounts);
+                    }
+                }
+                finally
+                {
+                    _ttvContext.ChangeTracker.AutoDetectChangesEnabled = true;
+                }
+                await SaveOrcidWorksBatch(statistics);
+            }
+
+            // Remove works, which user has deleted in ORCID
+            processed.UnionWith(processedIds);
+            List<int> removableIds = index
+                .Select(entry => entry.ProfileOnlyId)
+                .Where(id => !processed.Contains(id))
+                .Distinct()
+                .ToList();
+            foreach (int[] batch in removableIds.Chunk(WorksBatchSize))
+            {
+                DimUserProfile dimUserProfile = await loadUserProfile(batch.ToList());
+                _ttvContext.ChangeTracker.AutoDetectChangesEnabled = false;
+                try
+                {
+                    foreach (FactFieldValue removableFfv in dimUserProfile.FactFieldValues.ToList())
+                    {
+                        removeItem(removableFfv);
+                    }
+                }
+                finally
+                {
+                    _ttvContext.ChangeTracker.AutoDetectChangesEnabled = true;
+                }
+                await SaveOrcidWorksBatch(statistics);
+            }
+        }
+
+        private async Task SaveOrcidWorksBatch(OrcidImportStatistics statistics)
+        {
+            statistics.CaptureChanges(_ttvContext);
+            await _ttvContext.SaveChangesAsync();
+            _ttvContext.ChangeTracker.Clear();
+        }
+
+        /*
+         * Load user profile with the given ORCID publication facts.
+         */
+        private Task<DimUserProfile> GetUserProfileWithOrcidPublications(int userprofileId, int orcidRegisteredDataSourceId, List<int> dimProfileOnlyPublicationIds)
+        {
+            string queryTag = $"Insert ORCID publications, dim_user_profile.id={userprofileId}";
+            return _ttvContext.DimUserProfiles.TagWith(queryTag).Where(dup => dup.Id == userprofileId)
+                .Include(dup => dup.DimFieldDisplaySettings)
+                .Include(dup => dup.DimKnownPerson)
+                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                    dimProfileOnlyPublicationIds.Contains(ffv.DimProfileOnlyPublicationId)))
+                    .ThenInclude(ffv => ffv.DimPidIdOrcidPutCodeNavigation)
+                .Include(dup => dup.FactFieldValues)
+                    .ThenInclude(ffv => ffv.DimProfileOnlyPublication)
+                .FirstOrDefaultAsync();
+        }
+
+        /*
+         * Load user profile with the given ORCID dataset facts.
+         */
+        private Task<DimUserProfile> GetUserProfileWithOrcidDatasets(int userprofileId, int orcidRegisteredDataSourceId, List<int> dimProfileOnlyDatasetIds)
+        {
+            string queryTag = $"Insert ORCID datasets, dim_user_profile.id={userprofileId}";
+            return _ttvContext.DimUserProfiles.TagWith(queryTag).Where(dup => dup.Id == userprofileId)
+                .Include(dup => dup.DimFieldDisplaySettings)
+                .Include(dup => dup.DimKnownPerson)
+                .Include(dup => dup.FactFieldValues.Where(ffv => ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                    dimProfileOnlyDatasetIds.Contains(ffv.DimProfileOnlyDatasetId)))
+                    .ThenInclude(ffv => ffv.DimPidIdOrcidPutCodeNavigation)
+                .Include(dup => dup.FactFieldValues)
+                    .ThenInclude(ffv => ffv.DimProfileOnlyDataset)
+                        .ThenInclude(ds => ds.DimWebLinks)
+                .FirstOrDefaultAsync();
+        }
+
+        private void ImportOrcidPublication(
+            DimUserProfile dimUserProfile,
+            OrcidPublication orcidPublication,
+            Dictionary<int, int> publicationPutCodeCounts,
+            OrcidImportHelper orcidImportHelper,
+            int orcidRegisteredDataSourceId,
+            DateTime currentDateTime,
+            LogUserIdentification logUserIdentification,
+            OrcidImportStatistics statistics)
+        {
+            DimFieldDisplaySetting dimFieldDisplaySettingsOrcidPublication =
+                dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dfdsPublication => dfdsPublication.FieldIdentifier == Constants.FieldIdentifiers.ACTIVITY_PUBLICATION_PROFILE_ONLY);
+            // Check if FactFieldValues contains entry, which points to ORCID put code value in DimProfileOnlyPublication
+            int? putCode = orcidPublication.PutCode?.Value;
+            string putCodeValue = orcidPublication.PutCode?.Value.ToString() ?? string.Empty;
+            List<FactFieldValue> matchingPublications =
+                dimUserProfile.FactFieldValues.Where(ffv =>
+                    ffv.DimFieldDisplaySettings == dimFieldDisplaySettingsOrcidPublication &&
+                    ffv.DimPidIdOrcidPutCode > 0 &&
+                    ffv.DimPidIdOrcidPutCodeNavigation.PidContent == putCodeValue).ToList();
+            FactFieldValue factFieldValuesPublication = matchingPublications.FirstOrDefault();
+
+            if (factFieldValuesPublication != null)
+            {
+                if (putCode > 0 &&
+                    publicationPutCodeCounts[putCode.Value] == 1 &&
+                    matchingPublications.Count == 1 &&
+                    IsOrcidTimestampUnchanged(factFieldValuesPublication, orcidPublication.LastModifiedDate))
+                {
+                    orcidImportHelper.dimProfileOnlyPublicationIds.Add(factFieldValuesPublication.DimProfileOnlyPublicationId);
+                    statistics.TrackItem(factFieldValuesPublication);
+                    return;
+                }
+
+                // Update existing DimProfileOnlyPublication
+                DimProfileOnlyPublication dimProfileOnlyPublication = factFieldValuesPublication.DimProfileOnlyPublication;
+                dimProfileOnlyPublication.OrcidWorkType = orcidPublication.Type;
+                dimProfileOnlyPublication.PublicationName = orcidPublication.PublicationName;
+                dimProfileOnlyPublication.PublicationYear = orcidPublication.PublicationYear;
+                dimProfileOnlyPublication.DoiHandle = orcidPublication.Doi;
+                dimProfileOnlyPublication.Modified = currentDateTime;
+                // Update existing FactFieldValue
+                SetOrcidTimestamps(factFieldValuesPublication, orcidPublication.CreatedDate, orcidPublication.LastModifiedDate, currentDateTime);
+                // Mark as processed
+                orcidImportHelper.dimProfileOnlyPublicationIds.Add(factFieldValuesPublication.DimProfileOnlyPublicationId);
+            }
+            else
+            {
+                // Create new DimProfileOnlyPublication
+                DimProfileOnlyPublication dimProfileOnlyPublication = _userProfileService.GetEmptyDimProfileOnlyPublication();
+                dimProfileOnlyPublication.OrcidWorkType = orcidPublication.Type;
+                dimProfileOnlyPublication.PublicationName = orcidPublication.PublicationName;
+                dimProfileOnlyPublication.PublicationYear = orcidPublication.PublicationYear;
+                dimProfileOnlyPublication.DoiHandle = orcidPublication.Doi;
+                dimProfileOnlyPublication.SourceId = Constants.SourceIdentifiers.PROFILE_API;
+                dimProfileOnlyPublication.DimRegisteredDataSourceId = orcidRegisteredDataSourceId;
+                dimProfileOnlyPublication.Created = currentDateTime;
+                _ttvContext.DimProfileOnlyPublications.Add(dimProfileOnlyPublication);
+
+                // Add publication's ORCID put code into DimPid
+                DimPid dimPidOrcidPutCodePublication = _userProfileService.GetEmptyDimPid();
+                dimPidOrcidPutCodePublication.PidContent = orcidPublication.PutCode.GetDbValue();
+                dimPidOrcidPutCodePublication.PidType = Constants.PidTypes.ORCID_PUT_CODE;
+                dimPidOrcidPutCodePublication.DimKnownPersonId = dimUserProfile.DimKnownPersonId;
+                dimPidOrcidPutCodePublication.SourceId = Constants.SourceIdentifiers.PROFILE_API;
+                _ttvContext.DimPids.Add(dimPidOrcidPutCodePublication);
+
+                // Create FactFieldValues for orcid publication
+                factFieldValuesPublication = _userProfileService.GetEmptyFactFieldValue();
+                factFieldValuesPublication.DimUserProfile = dimUserProfile;
+                factFieldValuesPublication.DimFieldDisplaySettings = dimFieldDisplaySettingsOrcidPublication;
+                factFieldValuesPublication.DimRegisteredDataSourceId = orcidRegisteredDataSourceId;
+                factFieldValuesPublication.DimProfileOnlyPublication = dimProfileOnlyPublication;
+                factFieldValuesPublication.DimPidIdOrcidPutCodeNavigation = dimPidOrcidPutCodePublication;
+                SetOrcidTimestamps(factFieldValuesPublication, orcidPublication.CreatedDate, orcidPublication.LastModifiedDate, currentDateTime, isNew: true);
+                factFieldValuesPublication.Show = _userProfileService.SetFactFieldValuesShow(dimUserProfile, Constants.FieldIdentifiers.ACTIVITY_PUBLICATION_PROFILE_ONLY, logUserIdentification);
+                _ttvContext.FactFieldValues.Add(factFieldValuesPublication);
+            }
+            statistics.TrackItem(factFieldValuesPublication);
+        }
+
+        private void ImportOrcidDataset(
+            DimUserProfile dimUserProfile,
+            OrcidDataset orcidDataset,
+            Dictionary<int, int> datasetPutCodeCounts,
+            OrcidImportHelper orcidImportHelper,
+            int orcidRegisteredDataSourceId,
+            DateTime currentDateTime,
+            LogUserIdentification logUserIdentification,
+            OrcidImportStatistics statistics)
+        {
+            DimFieldDisplaySetting dimFieldDisplaySettingsProfileOnlyDataset =
+                dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dfdsDataset => dfdsDataset.FieldIdentifier == Constants.FieldIdentifiers.ACTIVITY_RESEARCH_DATASET);
+            // Check if FactFieldValues contains entry, which points to ORCID put code value in DimProfileOnlyDataset
+            int? putCode = orcidDataset.PutCode?.Value;
+            string putCodeValue = orcidDataset.PutCode?.Value.ToString() ?? string.Empty;
+            List<FactFieldValue> matchingDatasets =
+                dimUserProfile.FactFieldValues.Where(ffv =>
+                    ffv.DimFieldDisplaySettings == dimFieldDisplaySettingsProfileOnlyDataset &&
+                    ffv.DimPidIdOrcidPutCode > 0 &&
+                    ffv.DimPidIdOrcidPutCodeNavigation.PidContent == putCodeValue).ToList();
+            FactFieldValue factFieldValuesProfileOnlyDataset = matchingDatasets.FirstOrDefault();
+
+            if (factFieldValuesProfileOnlyDataset != null &&
+                putCode > 0 &&
+                datasetPutCodeCounts[putCode.Value] == 1 &&
+                matchingDatasets.Count == 1 &&
+                IsOrcidTimestampUnchanged(factFieldValuesProfileOnlyDataset, orcidDataset.LastModifiedDate))
+            {
+                orcidImportHelper.dimProfileOnlyDatasetIds.Add(factFieldValuesProfileOnlyDataset.DimProfileOnlyDatasetId);
+                statistics.TrackItem(factFieldValuesProfileOnlyDataset);
+                return;
+            }
+
+            DateTime? datasetCreated;
+            // Data set created
+            if (orcidDataset.DatasetDate.Year == 0)
+            {
+                datasetCreated = null;
+            }
+            else
+            {
+                int datasetYear = orcidDataset.DatasetDate.Year;
+                int datasetMonth = (orcidDataset.DatasetDate.Month > 0 ? orcidDataset.DatasetDate.Month : 1);
+                int datasetDay = (orcidDataset.DatasetDate.Day > 0 ? orcidDataset.DatasetDate.Day : 1);
+                datasetCreated = new DateTime(year: datasetYear, month: datasetMonth, day: datasetDay);
+            }
+
+            if (factFieldValuesProfileOnlyDataset != null)
+            {
+                // Update existing DimProfileOnlyDataset
+                DimProfileOnlyDataset dimProfileOnlyDataset = factFieldValuesProfileOnlyDataset.DimProfileOnlyDataset;
+                dimProfileOnlyDataset.OrcidWorkType = orcidDataset.Type;
+                dimProfileOnlyDataset.NameEn = orcidDataset.DatasetName;
+                dimProfileOnlyDataset.DatasetCreated = datasetCreated;
+                dimProfileOnlyDataset.Modified = currentDateTime;
+                // Update existing FactFieldValue
+                SetOrcidTimestamps(factFieldValuesProfileOnlyDataset, orcidDataset.CreatedDate, orcidDataset.LastModifiedDate, currentDateTime);
+                // Related DimWebLink
+                if (!string.IsNullOrWhiteSpace(orcidDataset.Url))
+                {
+                    // URL exists, add or update DimWebLink
+                    if (dimProfileOnlyDataset.DimWebLinks.Count() == 0)
+                    {
+                        // Add DimWebLink
+                        DimWebLink datasetWebLink = GetDimWebLink(
+                            url: orcidDataset.Url,
+                            currentDateTime: currentDateTime,
+                            dimKnownPerson: dimUserProfile.DimKnownPerson,
+                            dimProfileOnlyDataset: dimProfileOnlyDataset
+                        );
+                        _ttvContext.DimWebLinks.Add(datasetWebLink);
+                        dimProfileOnlyDataset.DimWebLinks.Add(datasetWebLink);
+                    }
+                    else
+                    {
+                        // Update DimWebLink
+                        DimWebLink datasetWebLink = dimProfileOnlyDataset.DimWebLinks.First();
+                        datasetWebLink.Url = TruncateUrl(orcidDataset.Url);
+                        datasetWebLink.Modified = currentDateTime;
+                    }
+                }
+                else
+                {
+                    // URL does not exist, delete DimWebLink
+                    if (dimProfileOnlyDataset.DimWebLinks.Count() > 0)
+                    {
+                        _ttvContext.DimWebLinks.Remove(dimProfileOnlyDataset.DimWebLinks.First());
+                    }
+                }
+                // Mark as processed
+                orcidImportHelper.dimProfileOnlyDatasetIds.Add(factFieldValuesProfileOnlyDataset.DimProfileOnlyDatasetId);
+            }
+            else
+            {
+                // Create new DimProfileOnlyDataset
+                DimProfileOnlyDataset dimProfileOnlyDataset = _userProfileService.GetEmptyDimProfileOnlyDataset();
+                dimProfileOnlyDataset.OrcidWorkType = orcidDataset.Type;
+                dimProfileOnlyDataset.NameEn = orcidDataset.DatasetName;
+                dimProfileOnlyDataset.DatasetCreated = datasetCreated;
+                dimProfileOnlyDataset.SourceId = Constants.SourceIdentifiers.PROFILE_API;
+                dimProfileOnlyDataset.DimRegisteredDataSourceId = orcidRegisteredDataSourceId;
+                dimProfileOnlyDataset.Created = currentDateTime;
+                // Add related DimWebLink
+                if (!string.IsNullOrWhiteSpace(orcidDataset.Url))
+                {
+                    DimWebLink datasetWebLink = GetDimWebLink(
+                        url: orcidDataset.Url,
+                        currentDateTime: currentDateTime,
+                        dimKnownPerson: dimUserProfile.DimKnownPerson,
+                        dimProfileOnlyDataset: dimProfileOnlyDataset
+                    );
+                    _ttvContext.DimWebLinks.Add(datasetWebLink);
+                    dimProfileOnlyDataset.DimWebLinks.Add(datasetWebLink);
+                }
+                _ttvContext.DimProfileOnlyDatasets.Add(dimProfileOnlyDataset);
+
+                // Add dataset's ORCID put code into DimPid
+                DimPid dimPidOrcidPutCodeDataset = _userProfileService.GetEmptyDimPid();
+                dimPidOrcidPutCodeDataset.PidContent = orcidDataset.PutCode.GetDbValue();
+                dimPidOrcidPutCodeDataset.PidType = Constants.PidTypes.ORCID_PUT_CODE;
+                dimPidOrcidPutCodeDataset.DimKnownPersonId = dimUserProfile.DimKnownPersonId;
+                dimPidOrcidPutCodeDataset.SourceId = Constants.SourceIdentifiers.PROFILE_API;
+                _ttvContext.DimPids.Add(dimPidOrcidPutCodeDataset);
+
+                // Create FactFieldValues for ORCID dataset
+                factFieldValuesProfileOnlyDataset = _userProfileService.GetEmptyFactFieldValue();
+                factFieldValuesProfileOnlyDataset.DimUserProfile = dimUserProfile;
+                factFieldValuesProfileOnlyDataset.DimFieldDisplaySettings = dimFieldDisplaySettingsProfileOnlyDataset;
+                factFieldValuesProfileOnlyDataset.DimRegisteredDataSourceId = orcidRegisteredDataSourceId;
+                factFieldValuesProfileOnlyDataset.DimProfileOnlyDataset = dimProfileOnlyDataset;
+                factFieldValuesProfileOnlyDataset.DimPidIdOrcidPutCodeNavigation = dimPidOrcidPutCodeDataset;
+                SetOrcidTimestamps(factFieldValuesProfileOnlyDataset, orcidDataset.CreatedDate, orcidDataset.LastModifiedDate, currentDateTime, isNew: true);
+                factFieldValuesProfileOnlyDataset.Show = _userProfileService.SetFactFieldValuesShow(dimUserProfile, Constants.FieldIdentifiers.ACTIVITY_RESEARCH_DATASET, logUserIdentification);
+                _ttvContext.FactFieldValues.Add(factFieldValuesProfileOnlyDataset);
+            }
+            statistics.TrackItem(factFieldValuesProfileOnlyDataset);
         }
 
 
