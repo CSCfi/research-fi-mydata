@@ -11,6 +11,10 @@ were confirmed in production.
 
 The full solution test suite passed with 521 tests.
 
+Earlier related cleanup (2026-08 to 2026-09) removed unused navigation includes
+and dead code, consolidated date saves, and loaded funding reference data in one
+query.
+
 Files touched:
 
 - `AGENTS.md`
