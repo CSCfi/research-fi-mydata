@@ -69,6 +69,15 @@ header. The request accepts one or two person identifiers of type `ORCID` or `HE
 `controllerROR`. The endpoint implementation validates these fields; see
 [`PublicApiController`](./Controllers/PublicApiController.cs) for the request checks.
 
+## ORCID access revocation
+
+If the ORCID member API returns `401 Unauthorized` when fetching a record during a webhook or manual
+import, the API clears the stored ORCID tokens if the rejected access token is still current. It
+then removes the `orcid` user attribute through the Keycloak Admin API and, once the removal
+succeeds, ends all Keycloak sessions for that user. The Research.fi profile and Keycloak user are
+not deleted. The admin client needs permission to search and update users and to end their
+sessions. Keycloak failures are logged and do not restore the rejected tokens.
+
 ## Nightly consent expiry
 
 The hosted consent expiry service runs on the `Europe/Helsinki` schedule and processes active

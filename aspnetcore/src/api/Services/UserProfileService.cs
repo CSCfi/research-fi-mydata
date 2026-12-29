@@ -167,6 +167,19 @@ namespace api.Services
             await _ttvContext.SaveChangesAsync();
         }
 
+        public async Task<bool> ClearOrcidTokensIfCurrent(int dimUserProfileId, string rejectedAccessToken)
+        {
+            int updated = await _ttvContext.DimUserProfiles
+                .Where(profile => profile.Id == dimUserProfileId && profile.OrcidAccessToken == rejectedAccessToken)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(profile => profile.OrcidAccessToken, (string)null)
+                    .SetProperty(profile => profile.OrcidRefreshToken, (string)null)
+                    .SetProperty(profile => profile.OrcidTokenScope, (string)null)
+                    .SetProperty(profile => profile.OrcidTokenExpires, (DateTime?)null));
+
+            return updated != 0;
+        }
+
         /*
          * Check if data related to FactFieldValue can be removed.
 

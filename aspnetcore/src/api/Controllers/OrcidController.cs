@@ -17,6 +17,8 @@ using System.Linq;
 using Microsoft.EntityFrameworkCore;
 using api.Models.Common;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Http;
 
 namespace api.Controllers
 {
@@ -37,6 +39,7 @@ namespace api.Controllers
         private readonly IMemoryCache _cache;
         private readonly IBackgroundTaskQueue _taskQueue;
         private readonly IServiceScopeFactory _serviceScopeFactory;
+        private readonly IKeycloakAdminApiService _keycloakAdminApiService;
 
         public OrcidController(IUserProfileService userProfileService,
             IOrcidApiService orcidApiService,
@@ -46,7 +49,8 @@ namespace api.Controllers
             IWebHostEnvironment webHostEnvironment,
             IMemoryCache memoryCache,
             IBackgroundTaskQueue taskQueue,
-            IServiceScopeFactory serviceScopeFactory)
+            IServiceScopeFactory serviceScopeFactory,
+            IKeycloakAdminApiService keycloakAdminApiService)
         {
             _userProfileService = userProfileService;
             _orcidApiService = orcidApiService;
@@ -57,6 +61,7 @@ namespace api.Controllers
             _cache = memoryCache;
             _taskQueue = taskQueue;
             _serviceScopeFactory = serviceScopeFactory;
+            _keycloakAdminApiService = keycloakAdminApiService;
         }
 
         /// <summary>
@@ -194,6 +199,14 @@ namespace api.Controllers
                             state: LogContent.ActionState.FAILED,
                             error: true,
                             message: ex.ToString()));
+
+                    if (ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } &&
+                        !string.IsNullOrWhiteSpace(orcidTokens.AccessToken) &&
+                        await _userProfileService.ClearOrcidTokensIfCurrent(userprofileId, orcidTokens.AccessToken))
+                    {
+                        await _keycloakAdminApiService.RemoveOrcidAttributeAndLogout(orcidId, logUserIdentification);
+                    }
+
                     return Ok(new ApiResponse(success: false));
                 }
             }
