@@ -1,6 +1,7 @@
 using api.Background;
 using api.Controllers;
 using api.Services;
+using api.Models;
 using api.Models.Ttv;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -250,11 +251,15 @@ namespace api
             /*
              * OpenAI client for AI features.
              */
+            services.AddSingleton(_ => new OpenAiChatSettings(
+                endpoint: new Uri(Configuration["OpenAIOptions:BaseUrl"]),
+                modelName: Configuration["OpenAIOptions:Model"]));
             services.AddSingleton<ChatClient>(sp =>
             {
+                var settings = sp.GetRequiredService<OpenAiChatSettings>();
                 var clientOptions = new OpenAIClientOptions()
                 {
-                    Endpoint = new Uri(Configuration["OpenAIOptions:BaseUrl"]),
+                    Endpoint = settings.Endpoint,
                     RetryPolicy = new System.ClientModel.Primitives.ClientRetryPolicy(maxRetries: 0)
                 };
 
@@ -269,7 +274,7 @@ namespace api
                 }
 
                 return new ChatClient(
-                    model: Configuration["OpenAIOptions:Model"],
+                    model: settings.ModelName,
                     credential: new ApiKeyCredential(Configuration["OpenAIOptions:ApiKey"]),
                     options: clientOptions
                 );

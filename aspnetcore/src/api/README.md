@@ -65,6 +65,8 @@ settings are needed depends on the features and services enabled in a deployment
 
 The AI test page flag is read at startup and does not change `ASPNETCORE_ENVIRONMENT` or the
 existing biography API. When the flag is off, the page and its POST endpoints return `404`.
+When enabled, the page shows the model in use and the backend origin (scheme, host, and port
+when non-default). It does not show the API key or the rest of the configured base URL.
 
 ## Public API profile endpoint
 

@@ -1,3 +1,5 @@
+@model api.Models.AiPocPageModel
+
 @{
     ViewData["Title"] = "Research.fi AI playground";
     Layout = "~/Views/Shared/_Layout.cshtml";
@@ -9,6 +11,16 @@
         <span class="badge bg-body-secondary text-body-secondary">Experimental</span>
     </div>
     <p class="text-body-secondary mb-0">Test researcher biography prompts and translations.</p>
+    <dl class="d-flex flex-wrap column-gap-4 row-gap-1 small mt-2 mb-0">
+        <div class="mw-100 text-break">
+            <dt class="d-inline text-body-secondary">Backend</dt>
+            <dd class="d-inline ms-1"><code class="text-body">@Model.BackendOrigin</code></dd>
+        </div>
+        <div class="mw-100 text-break">
+            <dt class="d-inline text-body-secondary">Model</dt>
+            <dd class="d-inline ms-1"><code class="text-body">@Model.ModelName</code></dd>
+        </div>
+    </dl>
 </header>
 
 @if (!string.IsNullOrEmpty(ViewBag.ErrorMessage))

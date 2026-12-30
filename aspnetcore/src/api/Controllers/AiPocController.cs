@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Threading.Tasks;
+using api.Models;
 using api.Services;
 using Microsoft.AspNetCore.Mvc;
 using OpenAI.Chat;
@@ -27,13 +28,14 @@ namespace api.Controllers
         }
 
         /// <summary>
-        /// Display the name input form
+        /// Display the AI playground and its configured backend and model.
         /// </summary>
         [HttpGet("")]
         [HttpGet("Index")]
-        public IActionResult Index()
+        public IActionResult Index([FromServices] OpenAiChatSettings settings)
         {
-            return View();
+            var backendOrigin = settings.Endpoint.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
+            return View(new AiPocPageModel(backendOrigin, settings.ModelName));
         }
 
         /// <summary>

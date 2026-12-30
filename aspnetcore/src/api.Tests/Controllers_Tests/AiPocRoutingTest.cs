@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.Claims;
 using System.Threading.Tasks;
 using api.Models.Ttv;
 using api.Services;
@@ -8,7 +9,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Moq;
-using OpenAI.Chat;
 using Xunit;
 
 namespace api.Tests;
@@ -26,6 +26,9 @@ public class AiPocRoutingTest
         {
             configuration["Features:AiPocEnabled"] = flagValue;
         }
+        configuration["OpenAIOptions:BaseUrl"] = "https://hidden-user:hidden-password@ai.example.test:8443/hidden-path?token=hidden-query#hidden-fragment";
+        configuration["OpenAIOptions:Model"] = "playground-test-model";
+        configuration["OpenAIOptions:ApiKey"] = "hidden-api-key";
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -34,8 +37,10 @@ public class AiPocRoutingTest
         });
         var startup = new Startup(configuration, builder.Environment);
         startup.ConfigureServices(builder.Services);
-        builder.Services.AddSingleton(Mock.Of<ChatClient>(MockBehavior.Strict));
-        builder.Services.AddSingleton(Mock.Of<IBiographyService>(MockBehavior.Strict));
+        const string orcid = "0000-0001-2345-6789";
+        var userProfileService = new Mock<IUserProfileService>(MockBehavior.Strict);
+        userProfileService.Setup(service => service.GetUserprofileIdForOrcidId(orcid)).ReturnsAsync((true, 1));
+        builder.Services.AddSingleton(userProfileService.Object);
 
         await using var app = builder.Build();
         var dataSource = new DimRegisteredDataSource { DimOrganization = new DimOrganization() };
@@ -52,15 +57,37 @@ public class AiPocRoutingTest
         if (enabled)
         {
             Assert.Contains("Research.fi AI playground</h1>", page);
+            AssertDisplaysActiveChatSettings(page);
+            Assert.DoesNotContain("hidden-", page);
+
+            configuration["OpenAIOptions:BaseUrl"] = "https://another.example.test";
+            configuration["OpenAIOptions:Model"] = "another-model";
         }
 
-        await SendRequest(HttpMethods.Get, "/AiPoc/Index", pageStatus);
+        var indexPage = await SendRequest(HttpMethods.Get, "/AiPoc/Index", pageStatus);
+        if (enabled)
+        {
+            AssertDisplaysActiveChatSettings(indexPage);
+        }
         await SendRequest(HttpMethods.Post, "/AiPoc/GetProfileDataForPrompt", emptyPostStatus);
         await SendRequest(HttpMethods.Post, "/AiPoc/QueryAiModel", emptyPostStatus);
         await SendRequest(HttpMethods.Post, "/AiPoc/TranslateUsingAiModel", emptyPostStatus);
         await SendRequest(HttpMethods.Get, "/api/biography/generate/en", StatusCodes.Status401Unauthorized);
 
-        async Task<string> SendRequest(string method, string path, int expectedStatus)
+        var user = new ClaimsPrincipal(new ClaimsIdentity(
+            new[] { new Claim("orcid", orcid), new Claim("scope", "api1") },
+            authenticationType: "Test"));
+        var biographyError = await SendRequest(
+            HttpMethods.Get, "/api/biography/generate/unsupported", StatusCodes.Status400BadRequest, user);
+        Assert.Contains("Target language must be one of: fi, en, sv", biographyError);
+
+        static void AssertDisplaysActiveChatSettings(string html)
+        {
+            Assert.Contains(">https://ai.example.test:8443</code>", html);
+            Assert.Contains(">playground-test-model</code>", html);
+        }
+
+        async Task<string> SendRequest(string method, string path, int expectedStatus, ClaimsPrincipal? user = null)
         {
             await using var scope = app.Services.CreateAsyncScope();
             using var body = new MemoryStream();
@@ -68,6 +95,10 @@ public class AiPocRoutingTest
             context.Request.Method = method;
             context.Request.Path = path;
             context.Response.Body = body;
+            if (user != null)
+            {
+                context.User = user;
+            }
 
             await requestDelegate(context);
 
