@@ -69,6 +69,16 @@ header. The request accepts one or two person identifiers of type `ORCID` or `HE
 `controllerROR`. The endpoint implementation validates these fields; see
 [`PublicApiController`](./Controllers/PublicApiController.cs) for the request checks.
 
+## ORCID import
+
+The import reconciles each parsable section independently. A section that fails to parse is
+logged and its existing data is preserved; an explicitly empty section still removes existing
+ORCID data. Research activity deletions require both affiliation activities and works to parse,
+since both contribute to the same set of profile facts.
+
+The import saves person data, activities, and works batches separately. If a later save fails,
+the next import reconciles the profile from the already committed changes.
+
 ## ORCID access revocation
 
 If the ORCID member API returns `401 Unauthorized` when fetching a record during a webhook or manual

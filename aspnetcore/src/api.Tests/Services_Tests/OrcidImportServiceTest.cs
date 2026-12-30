@@ -97,7 +97,7 @@ namespace api.Tests
         // is always visible to the next query — even after ChangeTracker.Clear().
         private readonly Dictionary<string, SqliteConnection> _connections = new();
 
-        private TtvContext CreateContext(string dbName, DbCommandInterceptor interceptor = null)
+        private TtvContext CreateContext(string dbName, IInterceptor interceptor = null)
         {
             if (!_connections.TryGetValue(dbName, out var conn))
             {
@@ -865,6 +865,115 @@ namespace api.Tests
         }
 
         [Fact]
+        public async Task Import_ParseFailuresPreserveExistingItemsButValidSectionsStillUpdate()
+        {
+            using var context = CreateContext(nameof(Import_ParseFailuresPreserveExistingItemsButValidSectionsStillUpdate));
+            await SeedRequiredData(context);
+            var logger = new Mock<ILogger<OrcidImportService>>();
+            var service = CreateService(context, logger: logger.Object);
+            var json = JsonNode.Parse(LoadFixture("works.json"));
+            var education = JsonNode.Parse(LoadFixture("education.json"));
+            var otherNames = JsonNode.Parse(LoadFixture("other_names.json"));
+            var researchWork = JsonNode.Parse(LoadFixture("works_conference_paper.json"))["activities-summary"]["works"]["group"][0];
+            json["activities-summary"]["works"]["group"].AsArray().Add(researchWork.DeepClone());
+            json["activities-summary"]["educations"] = education["activities-summary"]["educations"].DeepClone();
+            json["person"]["other-names"] = otherNames["person"]["other-names"].DeepClone();
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
+
+            var works = json["activities-summary"]["works"].DeepClone();
+            json["activities-summary"]["works"]["group"][1]["work-summary"][0].AsObject().Remove("type");
+            json["activities-summary"]["educations"]["affiliation-group"] = "invalid";
+            json["person"]["other-names"]["other-name"][0].AsObject().Remove("content");
+            json["person"]["name"]["given-names"]["value"] = "Alicia";
+            logger.Invocations.Clear();
+            var result = await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
+
+            Assert.Equal(0, result.Deletes);
+            Assert.Contains(await context.DimNames.Where(n => n.Id > 0).ToListAsync(), n => n.FirstNames == "Alicia");
+            Assert.Equal(3, await context.DimNames.CountAsync(n => n.Id > 0));
+            Assert.Equal(1, await context.DimEducations.CountAsync(e => e.Id > 0));
+            Assert.Equal(1, await context.DimProfileOnlyPublications.CountAsync(p => p.Id > 0));
+            Assert.Equal(1, await context.DimProfileOnlyDatasets.CountAsync(d => d.Id > 0));
+            Assert.Equal(1, await context.DimProfileOnlyResearchActivities.CountAsync(a => a.Id > 0));
+            var messages = logger.Invocations.Where(i => i.Method.Name == nameof(ILogger.Log))
+                .SelectMany(i => (IEnumerable<KeyValuePair<string, object>>)i.Arguments[2])
+                .Select(pair => pair.Value).OfType<LogApiInfo>().Select(info => info.Message).ToList();
+            Assert.Contains(messages, message => message.StartsWith("works:", StringComparison.Ordinal));
+            Assert.Contains(messages, message => message.StartsWith("educations:", StringComparison.Ordinal));
+            Assert.Contains(messages, message => message.StartsWith("other names:", StringComparison.Ordinal));
+
+            json["activities-summary"]["works"] = works;
+            json["activities-summary"]["works"]["group"].AsArray().Clear();
+            json["activities-summary"]["educations"]["affiliation-group"] = new JsonArray();
+            json["person"]["other-names"]["other-name"] = new JsonArray();
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
+
+            Assert.Equal(1, await context.DimNames.CountAsync(n => n.Id > 0));
+            Assert.False(await context.DimEducations.AnyAsync(e => e.Id > 0));
+            Assert.False(await context.DimProfileOnlyPublications.AnyAsync(p => p.Id > 0));
+            Assert.False(await context.DimProfileOnlyDatasets.AnyAsync(d => d.Id > 0));
+            Assert.False(await context.DimProfileOnlyResearchActivities.AnyAsync(a => a.Id > 0));
+        }
+
+        private sealed class FailSecondPublicationSave : SaveChangesInterceptor
+        {
+            private int _publicationSaves;
+
+            public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+                DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+            {
+                if (eventData.Context.ChangeTracker.Entries<DimProfileOnlyPublication>().Any(e => e.State == EntityState.Added) &&
+                    ++_publicationSaves == 2)
+                {
+                    throw new DbUpdateException("Simulated second publication batch failure.");
+                }
+                return base.SavingChangesAsync(eventData, result, cancellationToken);
+            }
+        }
+
+        [Fact]
+        public async Task Import_RetryAfterFailedWorksBatchKeepsEarlierCommitAndReconcilesOnce()
+        {
+            const string dbName = nameof(Import_RetryAfterFailedWorksBatchKeepsEarlierCommitAndReconcilesOnce);
+            var json = JsonNode.Parse(LoadFixture("works.json")).AsObject();
+            var groups = json["activities-summary"]["works"]["group"].AsArray();
+            var publication = groups[0];
+            var retryGroup = publication.DeepClone();
+            retryGroup["work-summary"][0]["put-code"] = 9002;
+            retryGroup["work-summary"][0]["title"]["title"]["value"] = "Second publication";
+            groups.Insert(1, retryGroup);
+
+            using (var seedContext = CreateContext(dbName))
+            {
+                await SeedRequiredData(seedContext);
+            }
+            int committedId;
+            using (var context = CreateContext(dbName, new FailSecondPublicationSave()))
+            {
+                var service = CreateService(context);
+                service.WorksBatchSize = 1;
+
+                var failure = await Assert.ThrowsAsync<DbUpdateException>(() =>
+                    service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId));
+                Assert.Contains("Simulated second publication batch failure", failure.Message);
+
+                committedId = Assert.Single(await context.DimProfileOnlyPublications.AsNoTracking().Where(p => p.Id > 0).ToListAsync()).Id;
+                Assert.False(await context.DimProfileOnlyDatasets.AnyAsync(d => d.Id > 0));
+            }
+
+            using var retryContext = CreateContext(dbName);
+            var retryService = CreateService(retryContext);
+            retryService.WorksBatchSize = 1;
+            await retryService.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
+
+            var publications = await retryContext.DimProfileOnlyPublications.Where(p => p.Id > 0).OrderBy(p => p.Id).ToListAsync();
+            Assert.Collection(publications,
+                p => Assert.Equal(committedId, p.Id),
+                p => Assert.Equal("Second publication", p.PublicationName));
+            Assert.Equal(1, await retryContext.DimProfileOnlyDatasets.CountAsync(d => d.Id > 0));
+        }
+
+        [Fact]
         public async Task AdditionalImportStatistics_CountUpdatesUnchangedAndFailedItems()
         {
             using var context = CreateContext(nameof(AdditionalImportStatistics_CountUpdatesUnchangedAndFailedItems));
@@ -909,6 +1018,40 @@ namespace api.Tests
             Assert.Equal(1, failed.Items);
             Assert.Equal(1, failed.Failed);
             Assert.Equal(0, failed.Unchanged);
+        }
+
+        [Theory]
+        [InlineData("USD", "456", 456)]
+        [InlineData("EUR", null, null)]
+        public async Task FundingDetails_ClearPreviousEurAmount(string currency, string amount, int? expectedAmount)
+        {
+            using var context = CreateContext(nameof(FundingDetails_ClearPreviousEurAmount));
+            await SeedRequiredData(context);
+            await CreateService(context).ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("funding.json"), LogId);
+            var ffv = await context.FactFieldValues.Include(f => f.DimProfileOnlyFundingDecision)
+                .SingleAsync(f => f.DimProfileOnlyFundingDecisionId > 0);
+            var api = new Mock<IOrcidApiService>();
+            api.Setup(service => service.GetDataFromMemberApi(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync("detail");
+            var parser = new Mock<IOrcidJsonParserService>();
+            var details = parser.SetupSequence(service => service.GetFundingDetail("detail"));
+            OrcidFunding Detail(string detailCurrency, string detailAmount) => new(
+                type: "grant", name: "Funding", description: "", amount: detailAmount, currencyCode: detailCurrency,
+                disambiguatedOrganizationIdentifier: null, disambiguationSource: null, organizationName: null,
+                startDate: null, endDate: null, putCode: null, url: null, path: null);
+            details.Returns(Detail("EUR", "123")).Returns(Detail(currency, amount));
+            var service = CreateService(context, parser.Object, orcidApiService: api.Object);
+
+            await service.ImportAdditionalData(new() { ffv }, "token", LogId);
+            await context.SaveChangesAsync();
+            Assert.Equal(123m, ffv.DimProfileOnlyFundingDecision.AmountInEur);
+
+            await service.ImportAdditionalData(new() { ffv }, "token", LogId);
+            await context.SaveChangesAsync();
+            context.ChangeTracker.Clear();
+            var funding = await context.DimProfileOnlyFundingDecisions.SingleAsync(f => f.Id == ffv.DimProfileOnlyFundingDecisionId);
+            Assert.Equal(-1m, funding.AmountInEur);
+            Assert.Equal(currency, funding.FundingDecisionCurrencyAbbreviation);
+            Assert.Equal((decimal?)expectedAmount, funding.AmountInFundingDecisionCurrency);
         }
 
         [Fact]
@@ -1028,26 +1171,37 @@ namespace api.Tests
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("name.json"), LogId);
             factFieldValue = Assert.Single(context.FactFieldValues.Where(ffv => ffv.DimNameId > 0));
             Assert.Equal(createdDate, factFieldValue.Created);
-            Assert.True(factFieldValue.Modified > modifiedDate);
+            Assert.Null(factFieldValue.Modified);
             dimName = context.DimNames.Single(e => e.Id == factFieldValue.DimNameId);
             Assert.Equal("Alice", dimName.FirstNames);
             Assert.Equal("Smith", dimName.LastName);
         }
 
-        [Fact(DisplayName = "Name: missing ORCID timestamps use the import clock")]
-        public async Task Name_MissingOrcidTimestamps_UseImportClock()
+        [Fact(DisplayName = "Name: a real ORCID timestamp is accepted after an import without one")]
+        public async Task Name_MissingOrcidModifiedTimestamp_DoesNotBlockNextOrcidUpdate()
         {
-            using var context = CreateContext(nameof(Name_MissingOrcidTimestamps_UseImportClock));
+            using var context = CreateContext(nameof(Name_MissingOrcidModifiedTimestamp_DoesNotBlockNextOrcidUpdate));
             await SeedRequiredData(context);
             var service = CreateService(context);
             DateTime beforeImport = DateTime.UtcNow;
+            string json = LoadFixture("name.json");
 
-            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, LoadFixture("name.json"), LogId);
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json, LogId);
 
             DateTime afterImport = DateTime.UtcNow;
             var factFieldValue = Assert.Single(context.FactFieldValues.Where(ffv => ffv.DimNameId > 0));
             Assert.InRange(factFieldValue.Created.Value, beforeImport, afterImport);
-            Assert.Equal(factFieldValue.Created, factFieldValue.Modified);
+            Assert.Null(factFieldValue.Modified);
+            long nameId = factFieldValue.DimNameId;
+
+            string timestampedJson = json.Replace("\"name\": {",
+                "\"name\": { \"last-modified-date\": { \"value\": 1000000001000 },").Replace("\"Alice\"", "\"Alicia\"");
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, timestampedJson, LogId);
+
+            factFieldValue = Assert.Single(context.FactFieldValues.Where(ffv => ffv.DimNameId > 0));
+            Assert.Equal(nameId, factFieldValue.DimNameId);
+            Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1000000001000L).UtcDateTime, factFieldValue.Modified);
+            Assert.Equal("Alicia", context.DimNames.Single(n => n.Id == nameId).FirstNames);
         }
 
         [Fact(DisplayName = "Name: SQL datetime rounding does not cause repeated writes")]
@@ -1559,14 +1713,13 @@ namespace api.Tests
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
             var ffv = context.FactFieldValues.Single(f => f.DimEmailAddrressId > 0);
             int emailId = ffv.DimEmailAddrressId;
-            DateTime? oldModified = ffv.Modified;
             json["person"]["emails"]["email"][0].AsObject().Remove("last-modified-date");
 
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
 
             ffv = context.FactFieldValues.Single(f => f.DimEmailAddrressId > 0);
             Assert.Equal(emailId, ffv.DimEmailAddrressId);
-            Assert.True(ffv.Modified > oldModified);
+            Assert.Null(ffv.Modified);
         }
 
         [Fact(DisplayName = "Email: newer timestamp updates metadata and older timestamp does not overwrite it")]
@@ -1745,10 +1898,10 @@ namespace api.Tests
             Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1710000000000).UtcDateTime, ffvs[1].Modified);
         }
 
-        [Fact(DisplayName = "Keywords: FactFieldValue.Modified falls back to currentDateTime when ORCID timestamp is null")]
-        public async Task Keywords_FactFieldValue_Modified_FallsBackToCurrentDateTime()
+        [Fact(DisplayName = "Keywords: FactFieldValue.Modified remains null without an ORCID timestamp")]
+        public async Task Keywords_FactFieldValue_Modified_RemainsNull()
         {
-            string dbName = nameof(Keywords_FactFieldValue_Modified_FallsBackToCurrentDateTime);
+            string dbName = nameof(Keywords_FactFieldValue_Modified_RemainsNull);
             using var context = CreateContext(dbName);
             await SeedRequiredData(context);
             var service = CreateService(context);
@@ -1760,8 +1913,7 @@ namespace api.Tests
                 .Select(f => f.Modified)
                 .First();
 
-            Assert.NotNull(modified);
-            Assert.True((DateTime.UtcNow - modified.Value).TotalSeconds < 5);
+            Assert.Null(modified);
         }
 
         [Fact(DisplayName = "Keywords: FactFieldValue.Created uses ORCID created-date timestamp")]
@@ -1983,7 +2135,7 @@ namespace api.Tests
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
 
             Assert.Equal("updated", context.DimPids.Single(p => p.Id == pidId).PidContent);
-            Assert.NotNull(context.FactFieldValues.Single(f => f.DimPidId == pidId).Modified);
+            Assert.Equal(missingIncoming, context.FactFieldValues.Single(f => f.DimPidId == pidId).Modified == null);
         }
 
         [Fact(DisplayName = "External identifier: duplicate incoming put codes do not skip updates")]
@@ -2285,7 +2437,7 @@ namespace api.Tests
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
 
             Assert.Equal("Updated", context.DimEducations.Single(e => e.Id == educationId).NameEn);
-            Assert.NotNull(context.FactFieldValues.Single(f => f.DimEducationId == educationId).Modified);
+            Assert.Equal(missingIncoming, context.FactFieldValues.Single(f => f.DimEducationId == educationId).Modified == null);
         }
 
         [Theory(DisplayName = "Education: duplicate incoming or stored put code cannot skip updates")]
@@ -2584,7 +2736,7 @@ namespace api.Tests
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
 
             Assert.Equal("Updated", context.DimAffiliations.Single(a => a.Id == affiliationId).PositionNameEn);
-            Assert.NotNull(context.FactFieldValues.Single(f => f.DimAffiliationId == affiliationId).Modified);
+            Assert.Equal(missingIncoming, context.FactFieldValues.Single(f => f.DimAffiliationId == affiliationId).Modified == null);
         }
 
         [Theory(DisplayName = "Employment: duplicate incoming or stored put code cannot skip")]
@@ -2767,7 +2919,6 @@ namespace api.Tests
             summary["title"]["title"]["value"] = "stale title";
             summary["publication-date"]["year"]["value"] = "1999";
             summary["type"] = "book";
-            group["external-ids"]["external-id"][0]["external-id-value"] = "10.1000/stale";
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
 
             publication = context.DimProfileOnlyPublications.Single(p => p.Id == publicationId);
@@ -2782,12 +2933,17 @@ namespace api.Tests
             Assert.True(ffv.PrimaryValue);
 
             summary["last-modified-date"]["value"] = JsonValue.Create(1757656105614L);
+            group["external-ids"]["external-id"][0]["external-id-value"] = "10.1000/stale";
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
-            Assert.Equal(originalModified, context.DimProfileOnlyPublications.Single(p => p.Id == publicationId).Modified);
+            publication = context.DimProfileOnlyPublications.Single(p => p.Id == publicationId);
+            Assert.Equal(originalModified, publication.Modified);
+            Assert.Equal("10.1000/test1", publication.DoiHandle);
         }
 
-        [Fact(DisplayName = "Publication: DOI-only change with newer timestamp is applied")]
-        public async Task Publication_DoiOnlyChange_Updates()
+        [Theory(DisplayName = "Publication: DOI-only change with an equal or newer timestamp is applied")]
+        [InlineData(1000000000000L)]
+        [InlineData(1000000001000L)]
+        public async Task Publication_DoiOnlyChange_Updates(long timestamp)
         {
             using var context = CreateContext(nameof(Publication_DoiOnlyChange_Updates));
             await SeedRequiredData(context);
@@ -2796,14 +2952,18 @@ namespace api.Tests
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
             JsonObject group = PublicationGroup(json);
             group["external-ids"]["external-id"][0]["external-id-value"] = "10.1000/doi-only";
-            PublicationSummary(json)["last-modified-date"]["value"] = JsonValue.Create(1000000001000L);
+            PublicationSummary(json)["last-modified-date"]["value"] = JsonValue.Create(timestamp);
+            if (timestamp == 1000000000000L)
+            {
+                PublicationSummary(json)["title"]["title"]["value"] = "Unchanged summary is not reapplied";
+            }
 
             await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
 
             var publication = Assert.Single(context.DimProfileOnlyPublications.Where(p => p.Id > 0));
             Assert.Equal("Test Publication", publication.PublicationName);
             Assert.Equal("10.1000/doi-only", publication.DoiHandle);
-            Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1000000001000L).UtcDateTime,
+            Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(timestamp).UtcDateTime,
                 context.FactFieldValues.Single(f => f.DimProfileOnlyPublicationId == publication.Id).Modified);
         }
 
@@ -3072,7 +3232,6 @@ namespace api.Tests
             var biography = context.DimResearcherDescriptions.Single(e => e.Id > 0);
             var factFieldValue = context.FactFieldValues.Single(ffv => ffv.DimResearcherDescriptionId > 0);
             DateTime? createdDate = factFieldValue.Created;
-            DateTime? oldModifiedDate = factFieldValue.Modified;
             string missingTimestamps = LoadFixture("biography_updated.json")
                 .Replace("\"created-date\": { \"value\": 1000000000000 },", "")
                 .Replace("\"last-modified-date\": { \"value\": 1000000000000 },", "");
@@ -3083,7 +3242,7 @@ namespace api.Tests
             factFieldValue = context.FactFieldValues.Single(ffv => ffv.DimResearcherDescriptionId > 0);
             Assert.Equal("Updated biography text.", biography.ResearchDescriptionEn);
             Assert.Equal(createdDate, factFieldValue.Created);
-            Assert.True(factFieldValue.Modified > oldModifiedDate);
+            Assert.Null(factFieldValue.Modified);
         }
 
         [Fact(DisplayName = "Biography: SQL datetime rounding does not cause repeated writes")]
@@ -4678,6 +4837,25 @@ namespace api.Tests
 
             Assert.Equal(2, countAfterFirst);
             Assert.Equal(countAfterFirst, countAfterSecond);
+        }
+
+        [Fact]
+        public async Task Import_RepeatedPartialDateInOneRecordUsesOneDateRow()
+        {
+            using var context = CreateContext(nameof(Import_RepeatedPartialDateInOneRecordUsesOneDateRow));
+            await SeedRequiredData(context);
+            var service = CreateService(context);
+            var json = JsonNode.Parse(LoadFixture("education.json"));
+            var summary = json["activities-summary"]["educations"]["affiliation-group"][0]["summaries"][0]["education-summary"];
+            summary["end-date"] = summary["start-date"].DeepClone();
+
+            await service.ImportOrcidRecordJsonIntoUserProfile(UserProfileId, json.ToJsonString(), LogId);
+
+            var date = Assert.Single(await context.DimDates.Where(d => d.Id > 0).ToListAsync());
+            Assert.Equal((2000, 9, 0), (date.Year, date.Month, date.Day));
+            var education = await context.DimEducations.SingleAsync(e => e.Id > 0);
+            Assert.Equal(date.Id, education.DimStartDate);
+            Assert.Equal(date.Id, education.DimEndDate);
         }
     }
 }
