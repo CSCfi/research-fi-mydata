@@ -1,10 +1,15 @@
 @{
-    ViewData["Title"] = "TTV AI POC";
+    ViewData["Title"] = "Research.fi AI playground";
     Layout = "~/Views/Shared/_Layout.cshtml";
 }
 
-<h1>AI POC</h1>
-<h2>Get profile data</h2>
+<header class="mb-4 border-bottom pb-3">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+        <h1 class="h3 mb-0">Research.fi AI playground</h1>
+        <span class="badge bg-body-secondary text-body-secondary">Experimental</span>
+    </div>
+    <p class="text-body-secondary mb-0">Test researcher biography prompts and translations.</p>
+</header>
 
 @if (!string.IsNullOrEmpty(ViewBag.ErrorMessage))
 {
@@ -13,92 +18,95 @@
     </div>
 }
 
-<form id="orcidForm" class="mb-4">
-    <div class="form-group mb-3">
-        <label for="orcid" class="form-label">ORCID:</label>
-        <input type="text" id="orcid" name="orcid" class="form-control" placeholder="Enter ORCID here..." />
+<div class="row g-4">
+    <div class="col-lg-6">
+        <section class="card mb-4">
+            <div class="card-body">
+                <h2 class="h5 mb-3">Profile data</h2>
+                <form id="orcidForm" class="mb-3">
+                    <label for="orcid" class="form-label">ORCID</label>
+                    <div class="input-group">
+                        <input type="text" id="orcid" name="orcid" class="form-control" placeholder="Enter ORCID" />
+                        <button type="submit" id="submitOrcid" class="btn btn-outline-primary" disabled>Load profile</button>
+                    </div>
+                </form>
+                <div id="profileDataViewer" class="json-container border rounded bg-body-tertiary p-3 overflow-auto" style="max-height: 20rem;" aria-live="polite">
+                    <p class="small text-body-secondary mb-0">Enter an ORCID to preview profile data.</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="card">
+            <div class="card-body">
+                <h2 class="h5 mb-3">Model query</h2>
+                <form id="promptForm">
+                    <label for="systemPrompt" class="form-label">Model instructions</label>
+                    <textarea id="systemPrompt" name="systemPrompt" class="form-control" rows="5" aria-describedby="promptHelp">Create summarized researcher biography.</textarea>
+                    <div id="promptHelp" class="form-text mb-3">The instructions and profile data form the prompt sent to the model.</div>
+                    <input type="hidden" id="profileData" name="profileData" />
+
+                    <div class="row row-cols-1 row-cols-sm-3 g-2 mb-3">
+                        <div class="col">
+                            <label for="maxOutputTokenCount" class="form-label">Max tokens</label>
+                            <input type="number" id="maxOutputTokenCount" name="maxOutputTokenCount" class="form-control" value="500" min="1" max="10000" aria-describedby="queryTokenHelp" />
+                            <div id="queryTokenHelp" class="form-text">Output length limit</div>
+                        </div>
+                        <div class="col">
+                            <label for="temperature" class="form-label">Temperature</label>
+                            <input type="number" id="temperature" name="temperature" class="form-control" value="0.2" min="0" max="2" step="0.1" aria-describedby="temperatureHelp" />
+                            <div id="temperatureHelp" class="form-text">Randomness (0–2)</div>
+                        </div>
+                        <div class="col">
+                            <label for="topP" class="form-label">Top P</label>
+                            <input type="number" id="topP" name="topP" class="form-control" value="1" min="0" max="1" step="0.1" aria-describedby="topPHelp" />
+                            <div id="topPHelp" class="form-text">Nucleus sampling (0–1)</div>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Run query</button>
+                </form>
+            </div>
+        </section>
     </div>
-    <div class="form-group">
-        <button type="submit" id="submitOrcid" class="btn btn-primary" disabled>Get profile data</button>
+
+    <div class="col-lg-6">
+        <section class="card mb-4">
+            <div class="card-body">
+                <h2 class="h5 mb-3">Query result</h2>
+                <div id="result2" class="border rounded bg-body-tertiary p-3 overflow-auto" style="min-height: 6rem;" aria-live="polite">
+                    <p class="small text-body-secondary mb-0">Run a query to see the result.</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="card">
+            <div class="card-body">
+                <h2 class="h5 mb-3">Translation</h2>
+                <form id="translationForm" class="mb-3">
+                    <label for="textToTranslate" class="form-label">Text to translate</label>
+                    <textarea id="textToTranslate" name="textToTranslate" class="form-control mb-3" rows="5" placeholder="Enter text to translate"></textarea>
+                    <div class="row g-2 mb-3">
+                        <div class="col-sm-8">
+                            <label for="targetLanguage" class="form-label">Target language</label>
+                            <select id="targetLanguage" name="targetLanguage" class="form-select">
+                                <option value="Finnish">Finnish</option>
+                                <option value="Swedish">Swedish</option>
+                                <option value="English">English</option>
+                            </select>
+                        </div>
+                        <div class="col-sm-4">
+                            <label for="translationMaxOutputTokenCount" class="form-label">Max tokens</label>
+                            <input type="number" id="translationMaxOutputTokenCount" name="maxOutputTokenCount" class="form-control" value="500" min="1" max="10000" />
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Translate</button>
+                </form>
+                <div id="translationresult" class="border rounded bg-body-tertiary p-3 overflow-auto" aria-live="polite">
+                    <p class="small text-body-secondary mb-0">Translated text will appear here.</p>
+                </div>
+            </div>
+        </section>
     </div>
-</form>
-
-<hr class="my-5" />
-
-<h2>Query AI model</h2>
-
-<form id="promptForm" class="mb-4">
-    <div class="form-group mb-3">
-        <label for="prompt" class="form-label">Model instructions:</label>
-
-        <!-- System prompt -->
-        <textarea id="systemPrompt" name="systemPrompt" class="form-control" rows="5" placeholder="Enter prompt here..."
-        >Create summarized researcher biography.</textarea>
-
-        <!-- Profile data viewer -->
-        <label for="profileDataViewer" class="form-label mt-3">Profile Data:</label>
-        <div id="profileDataViewer" class="json-container border p-3" style="background-color: #f8f9fa; max-height: 600px; overflow-y: auto;"></div>
-
-        <!-- Profile data parameter -->
-        <input type="hidden" id="profileData" name="profileData" />
-
-        <!-- Max output token count -->
-        <label for="maxOutputTokenCount" class="form-label mt-3">Max output token count:</label>
-        <span class="ms-2 text-muted" role="button" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Limits the number of tokens in the response. Useful for controlling output length.">ℹ️</span>
-        <input type="number" id="maxOutputTokenCount" name="maxOutputTokenCount" class="form-control" value="500" min="1" max="10000" style="width:10ch;" />
-
-        <!-- Temperature -->
-        <label for="temperature" class="form-label mt-3">Temperature (0.0 - 2.0):</label>
-        <span class="ms-2 text-muted" role="button" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Controls randomness. Higher values (e.g., 1.0) make output more creative; lower values (e.g., 0.2) make it more focused and deterministic.">ℹ️</span>
-        <input type="number" id="temperature" name="temperature" class="form-control" value="0.2" min="0" max="2" step="0.1" style="width:10ch;" />
-
-        <!-- Top P -->
-        <label for="topP" class="form-label mt-3">Top P (0.0 - 1.0):</label>
-        <span class="ms-2 text-muted" role="button" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="An alternative to temperature. It uses nucleus sampling to limit the pool of possible tokens. For deterministic output, use low Temperature (e.g., 0.2) and leave TopP unset or set it to a high value (e.g., 1.0">ℹ️</span>
-        <input type="number" id="topP" name="topP" class="form-control" value="1" min="0" max="1" step="0.1" style="width:10ch;" />
-    </div>
-    <div class="form-text mb-3">Model instructions and profile data together form the prompt sent to the AI model.</div>
-    <div class="form-group">
-        <button type="submit" class="btn btn-primary">Query AI model</button>
-    </div>
-</form>
-
-@section RightColumn {
-    <h2>Query result</h2>
-    <hr class="my-4" />
-    <div id="result2" class="mt-4"></div>
-
-    <hr />
-
-    <h2>Translation</h2>
-
-    <form id="translationForm" class="mb-4">
-        <div class="form-group mb-3">
-            <label for="textToTranslate" class="form-label">Text to translate:</label>
-            <textarea id="textToTranslate" name="textToTranslate" class="form-control" rows="5" placeholder="Enter text to translate..."></textarea>
-        </div>
-        <div class="form-group mb-3">
-            <label for="targetLanguage" class="form-label">Target language:</label>
-            <select id="targetLanguage" name="targetLanguage" class="form-control">
-                <option value="Finnish">Finnish</option>
-                <option value="Swedish">Swedish</option>
-                <option value="English">English</option>
-            </select>
-        </div>
-        <div class="form-group mb-3">
-            <label for="maxOutputTokenCount" class="form-label">Max output token count:</label>
-            <span class="ms-2 text-muted" role="button" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Limits the number of tokens in the response. Useful for controlling output length.">ℹ️</span>
-            <input type="number" id="maxOutputTokenCount" name="maxOutputTokenCount" class="form-control" value="500" min="1" max="10000" style="width:10ch;" />
-        </div>
-        <div class="form-group">
-            <button type="submit" class="btn btn-primary">Translate</button>
-        </div>
-    </form>
-
-    <div id="translationresult" class="mt-4"></div>
-}
-
-
+</div>
 
 
 @section Scripts {

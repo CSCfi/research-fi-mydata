@@ -51,7 +51,7 @@ public class AiPocRoutingTest
         var page = await SendRequest(HttpMethods.Get, "/AiPoc", pageStatus);
         if (enabled)
         {
-            Assert.Contains("<h1>AI POC</h1>", page);
+            Assert.Contains("Research.fi AI playground</h1>", page);
         }
 
         await SendRequest(HttpMethods.Get, "/AiPoc/Index", pageStatus);
