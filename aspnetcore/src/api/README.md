@@ -35,6 +35,7 @@ settings are needed depends on the features and services enabled in a deployment
 | `ELASTICSEARCH__PASSWORD` | Elasticsearch HTTP basic-auth password, when required. |
 | `ELASTICSEARCH__URL` | Elasticsearch URL. |
 | `ELASTICSEARCH__USERNAME` | Elasticsearch HTTP basic-auth username, when required. |
+| `Features__AiPocEnabled` | Registers the `/AiPoc` test page and its POST endpoints. Defaults to `false`; enabled only in the QA OpenShift deployment. |
 | `KEYCLOAK__ORCIDTOKENENDPOINT` | Keycloak endpoint used to retrieve a user's external ORCID identity-provider token. |
 | `KEYCLOAK__REALM` | Keycloak realm URL used for bearer-token validation. |
 | `KEYCLOAK__TOKENENDPOINT` | Keycloak token endpoint used by the admin client. |
@@ -61,6 +62,9 @@ settings are needed depends on the features and services enabled in a deployment
 | `RUNTIMESTATUSLOGGING__INTERVALSECONDS` | Interval in seconds for runtime status logs; defaults to `300`. Set to `0` or a negative value to disable. |
 | `SERILOG__WRITETO__HTTPSINK__ARGS__REQUESTURI` | URL to which the HTTP log sink sends log events. |
 | `SERVICEURL` | Public application URL used when registering ORCID webhooks. |
+
+The AI test page flag is read at startup and does not change `ASPNETCORE_ENVIRONMENT` or the
+existing biography API. When the flag is off, the page and its POST endpoints return `404`.
 
 ## Public API profile endpoint
 

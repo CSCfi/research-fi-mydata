@@ -1,8 +1,11 @@
 using api.Background;
+using api.Controllers;
 using api.Services;
 using api.Models.Ttv;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.ApplicationParts;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,7 +16,9 @@ using Microsoft.AspNetCore.HttpOverrides;
 using System;
 using IdentityModel.Client;
 using Microsoft.Net.Http.Headers;
+using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using Serilog;
 using OpenAI;
 using OpenAI.Chat;
@@ -61,8 +66,16 @@ namespace api
                 services.AddDatabaseDeveloperPageExceptionFilter();
             }
 
-            services.AddControllers();
-            services.AddControllersWithViews(); // Add MVC services for views and forms (AiPoc)
+            if (Configuration.GetValue<bool>("Features:AiPocEnabled"))
+            {
+                services.AddControllersWithViews()
+                    .ConfigureApplicationPartManager(manager =>
+                        manager.FeatureProviders.Add(new AiPocControllerFeatureProvider()));
+            }
+            else
+            {
+                services.AddControllers();
+            }
 
             // OpenAPI documentation
             if (Environment.IsDevelopment())
@@ -347,17 +360,20 @@ namespace api
 
             app.UseEndpoints(endpoints =>
             {
-                // Add MVC routing for AiPoc experimental features
-                endpoints.MapControllerRoute(
-                    name: "default",
-                    pattern: "{controller=Home}/{action=Index}/{id?}");
-                    
                 endpoints.MapControllers();
                 if (Environment.IsDevelopment())
                 {
                     endpoints.MapOpenApi();
                 }
             });
+        }
+
+        private sealed class AiPocControllerFeatureProvider : IApplicationFeatureProvider<ControllerFeature>
+        {
+            public void PopulateFeature(IEnumerable<ApplicationPart> parts, ControllerFeature feature)
+            {
+                feature.Controllers.Add(typeof(AiPocController).GetTypeInfo());
+            }
         }
 
         /*

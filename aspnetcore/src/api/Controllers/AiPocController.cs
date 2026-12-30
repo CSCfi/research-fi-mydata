@@ -10,9 +10,9 @@ using api.Models.Log;
 
 namespace api.Controllers
 {
-    /*
-     * AiPocController implements experimental MVC functionality for testin AI feature
-     */
+    [NonController] // Startup adds this controller explicitly when the feature is enabled.
+    [Route("AiPoc")]
+    [ApiExplorerSettings(IgnoreApi = true)]
     public class AiPocController : Controller
     {
         private readonly ChatClient _chatClient;
@@ -29,6 +29,8 @@ namespace api.Controllers
         /// <summary>
         /// Display the name input form
         /// </summary>
+        [HttpGet("")]
+        [HttpGet("Index")]
         public IActionResult Index()
         {
             return View();
@@ -37,7 +39,7 @@ namespace api.Controllers
         /// <summary>
         /// Get prompt data
         /// </summary>
-        [HttpPost]
+        [HttpPost("GetProfileDataForPrompt")]
         public async Task<IActionResult> GetProfileDataForPrompt(string orcid)
         {
             LogUserIdentification logUserIdentification = new LogUserIdentification(
@@ -68,7 +70,7 @@ namespace api.Controllers
         /// <summary>
         /// Query AI model
         /// </summary>
-        [HttpPost]
+        [HttpPost("QueryAiModel")]
         public async Task<IActionResult> QueryAiModel(string systemPrompt, string profileData, int maxOutputTokenCount, float temperature, float topP)
         {
             LogUserIdentification logUserIdentification = new LogUserIdentification(
@@ -131,7 +133,7 @@ namespace api.Controllers
         /// <summary>
         /// Translate text using AI model
         /// </summary>
-        [HttpPost]
+        [HttpPost("TranslateUsingAiModel")]
         public async Task<IActionResult> TranslateUsingAiModel(string textToTranslate, string targetLanguage, int maxOutputTokenCount)
         {
             LogUserIdentification logUserIdentification = new LogUserIdentification(

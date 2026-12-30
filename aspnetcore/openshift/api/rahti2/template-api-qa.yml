@@ -105,6 +105,9 @@ objects:
             - name: mydata-api-container-qa
               image: image-registry.openshift-image-registry.svc:5000/researchfi-qa/mydata-api-qa:latest
               imagePullPolicy: Always
+              env:
+                - name: Features__AiPocEnabled
+                  value: "true"
               ports:
                 - containerPort: 8080
                   protocol: TCP
