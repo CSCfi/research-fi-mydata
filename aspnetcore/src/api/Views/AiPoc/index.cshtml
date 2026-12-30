@@ -1,0 +1,214 @@
+@model api.Models.AiPocPageModel
+
+@{
+    ViewData["Title"] = "Research.fi AI playground";
+    Layout = "~/Views/Shared/_Layout.cshtml";
+}
+
+<header class="mb-4 border-bottom pb-3">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+        <h1 class="h3 mb-0">Research.fi AI playground</h1>
+        <span class="badge bg-body-secondary text-body-secondary">Experimental</span>
+    </div>
+    <p class="text-body-secondary mb-0">Test researcher biography prompts and translations.</p>
+    <dl class="d-flex flex-wrap column-gap-4 row-gap-1 small mt-2 mb-0">
+        <div class="mw-100 text-break">
+            <dt class="d-inline text-body-secondary">Backend</dt>
+            <dd class="d-inline ms-1"><code class="text-body">@Model.BackendOrigin</code></dd>
+        </div>
+        <div class="mw-100 text-break">
+            <dt class="d-inline text-body-secondary">Model</dt>
+            <dd class="d-inline ms-1"><code class="text-body">@Model.ModelName</code></dd>
+        </div>
+    </dl>
+</header>
+
+@if (!string.IsNullOrEmpty(ViewBag.ErrorMessage))
+{
+    <div class="alert alert-danger">
+        @ViewBag.ErrorMessage
+    </div>
+}
+
+<div class="row g-4">
+    <div class="col-lg-6">
+        <section class="card mb-4">
+            <div class="card-body">
+                <h2 class="h5 mb-3">Profile data</h2>
+                <form id="orcidForm" class="mb-3">
+                    <label for="orcid" class="form-label">ORCID</label>
+                    <div class="input-group">
+                        <input type="text" id="orcid" name="orcid" class="form-control" placeholder="Enter ORCID" />
+                        <button type="submit" id="submitOrcid" class="btn btn-outline-primary" disabled>Load profile</button>
+                    </div>
+                </form>
+                <div id="profileDataViewer" class="json-container border rounded bg-body-tertiary p-3 overflow-auto" style="max-height: 20rem;" aria-live="polite">
+                    <p class="small text-body-secondary mb-0">Enter an ORCID to preview profile data.</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="card">
+            <div class="card-body">
+                <h2 class="h5 mb-3">Model query</h2>
+                <form id="promptForm">
+                    <label for="systemPrompt" class="form-label">Model instructions</label>
+                    <textarea id="systemPrompt" name="systemPrompt" class="form-control" rows="5" aria-describedby="promptHelp">Create summarized researcher biography.</textarea>
+                    <div id="promptHelp" class="form-text mb-3">The instructions and profile data form the prompt sent to the model.</div>
+                    <input type="hidden" id="profileData" name="profileData" />
+
+                    <div class="row row-cols-1 row-cols-sm-3 g-2 mb-3">
+                        <div class="col">
+                            <label for="maxOutputTokenCount" class="form-label">Max tokens</label>
+                            <input type="number" id="maxOutputTokenCount" name="maxOutputTokenCount" class="form-control" value="500" min="1" max="10000" aria-describedby="queryTokenHelp" />
+                            <div id="queryTokenHelp" class="form-text">Output length limit</div>
+                        </div>
+                        <div class="col">
+                            <label for="temperature" class="form-label">Temperature</label>
+                            <input type="number" id="temperature" name="temperature" class="form-control" value="0.2" min="0" max="2" step="0.1" aria-describedby="temperatureHelp" />
+                            <div id="temperatureHelp" class="form-text">Randomness (0–2)</div>
+                        </div>
+                        <div class="col">
+                            <label for="topP" class="form-label">Top P</label>
+                            <input type="number" id="topP" name="topP" class="form-control" value="1" min="0" max="1" step="0.1" aria-describedby="topPHelp" />
+                            <div id="topPHelp" class="form-text">Nucleus sampling (0–1)</div>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Run query</button>
+                </form>
+            </div>
+        </section>
+    </div>
+
+    <div class="col-lg-6">
+        <section class="card mb-4">
+            <div class="card-body">
+                <h2 class="h5 mb-3">Query result</h2>
+                <div id="result2" class="border rounded bg-body-tertiary p-3 overflow-auto" style="min-height: 6rem;" aria-live="polite">
+                    <p class="small text-body-secondary mb-0">Run a query to see the result.</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="card">
+            <div class="card-body">
+                <h2 class="h5 mb-3">Translation</h2>
+                <form id="translationForm" class="mb-3">
+                    <label for="textToTranslate" class="form-label">Text to translate</label>
+                    <textarea id="textToTranslate" name="textToTranslate" class="form-control mb-3" rows="5" placeholder="Enter text to translate"></textarea>
+                    <div class="row g-2 mb-3">
+                        <div class="col-sm-8">
+                            <label for="targetLanguage" class="form-label">Target language</label>
+                            <select id="targetLanguage" name="targetLanguage" class="form-select">
+                                <option value="Finnish">Finnish</option>
+                                <option value="Swedish">Swedish</option>
+                                <option value="English">English</option>
+                            </select>
+                        </div>
+                        <div class="col-sm-4">
+                            <label for="translationMaxOutputTokenCount" class="form-label">Max tokens</label>
+                            <input type="number" id="translationMaxOutputTokenCount" name="maxOutputTokenCount" class="form-control" value="500" min="1" max="10000" />
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Translate</button>
+                </form>
+                <div id="translationresult" class="border rounded bg-body-tertiary p-3 overflow-auto" aria-live="polite">
+                    <p class="small text-body-secondary mb-0">Translated text will appear here.</p>
+                </div>
+            </div>
+        </section>
+    </div>
+</div>
+
+
+@section Scripts {
+    <script>
+        const orcidInput = document.getElementById("orcid");
+        const submitButton = document.getElementById("submitOrcid");
+
+        // Enable/disable the submit button based on input value
+        orcidInput.addEventListener("input", function () {
+            submitButton.disabled = !orcidInput.value.trim();
+        });
+
+        document.getElementById("orcidForm").addEventListener("submit", async function (e) {
+            e.preventDefault();
+
+            // Clear previous profile data
+            const profileDataContainer = document.getElementById("profileDataViewer");
+            profileDataContainer.innerHTML = "";
+
+            // Get profile data for the given ORCID
+            const formData = new FormData(this);
+            const profileDataResponse = await fetch("/AiPoc/GetProfileDataForPrompt", {
+                method: "POST",
+                body: formData
+            });
+
+            
+            const profileDataResult = await profileDataResponse.text();
+
+            // Set profile data in hidden input for form submission
+            document.getElementById("profileData").value = profileDataResult;
+
+            // Set profile data in the JSON viewer
+            try {
+                // Attempt to pretty-print JSON
+                const jsonData = JSON.parse(profileDataResult);
+                $(profileDataContainer).jsonViewer(jsonData, { collapsed: true }); // Collapsed by default
+            } catch (error) {
+                // If not valid JSON, display raw text
+                profileDataContainer.textContent = profileDataResult;
+            }
+        });
+
+        document.getElementById("promptForm").addEventListener("submit", async function (e) {
+            e.preventDefault();
+
+            const resultContainer = document.getElementById("result2");
+            const promptFormData = new FormData(this);
+
+            // Show loading indicator
+            resultContainer.innerHTML = "<div class='spinner-border text-primary' role='status'><span class='visually-hidden'>Loading...</span></div>";
+
+            try {
+                const response = await fetch("/AiPoc/QueryAiModel", {
+                    method: "POST",
+                    body: promptFormData
+                });
+
+                const markdownResult = await response.text();
+
+                // Convert Markdown to HTML and render it
+                const htmlResult = marked.parse(markdownResult);
+                resultContainer.innerHTML = htmlResult;
+            } catch (error) {
+                resultContainer.innerHTML = `<div class='alert alert-danger'>Error: ${error.message}</div>`;
+            }
+        });
+
+        document.getElementById("translationForm").addEventListener("submit", async function (e) {
+            e.preventDefault();
+
+            const translationResultContainer = document.getElementById("translationresult");
+            const translationFormData = new FormData(this);
+
+            // Show loading indicator
+            translationResultContainer.innerHTML = "<div class='spinner-border text-primary' role='status'><span class='visually-hidden'>Loading...</span></div>";
+            try {
+                const response = await fetch("/AiPoc/TranslateUsingAiModel", {
+                    method: "POST",
+                    body: translationFormData
+                });
+
+                const markdownResult = await response.text();
+
+                // Convert Markdown to HTML and render it
+                const htmlResult = marked.parse(markdownResult);
+                translationResultContainer.innerHTML = htmlResult;
+            } catch (error) {
+                translationResultContainer.innerHTML = `<div class='alert alert-danger'>Error: ${error.message}</div>`;
+            }
+        });
+    </script>
+}

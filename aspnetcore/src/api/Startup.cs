@@ -1,8 +1,12 @@
 using api.Background;
+using api.Controllers;
 using api.Services;
+using api.Models;
 using api.Models.Ttv;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.ApplicationParts;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,7 +17,9 @@ using Microsoft.AspNetCore.HttpOverrides;
 using System;
 using IdentityModel.Client;
 using Microsoft.Net.Http.Headers;
+using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using Serilog;
 using OpenAI;
 using OpenAI.Chat;
@@ -61,7 +67,16 @@ namespace api
                 services.AddDatabaseDeveloperPageExceptionFilter();
             }
 
-            services.AddControllers();
+            if (Configuration.GetValue<bool>("Features:AiPocEnabled"))
+            {
+                services.AddControllersWithViews()
+                    .ConfigureApplicationPartManager(manager =>
+                        manager.FeatureProviders.Add(new AiPocControllerFeatureProvider()));
+            }
+            else
+            {
+                services.AddControllers();
+            }
 
             // OpenAPI documentation
             if (Environment.IsDevelopment())
@@ -236,11 +251,15 @@ namespace api
             /*
              * OpenAI client for AI features.
              */
+            services.AddSingleton(_ => new OpenAiChatSettings(
+                endpoint: new Uri(Configuration["OpenAIOptions:BaseUrl"]),
+                modelName: Configuration["OpenAIOptions:Model"]));
             services.AddSingleton<ChatClient>(sp =>
             {
+                var settings = sp.GetRequiredService<OpenAiChatSettings>();
                 var clientOptions = new OpenAIClientOptions()
                 {
-                    Endpoint = new Uri(Configuration["OpenAIOptions:BaseUrl"]),
+                    Endpoint = settings.Endpoint,
                     RetryPolicy = new System.ClientModel.Primitives.ClientRetryPolicy(maxRetries: 0)
                 };
 
@@ -255,7 +274,7 @@ namespace api
                 }
 
                 return new ChatClient(
-                    model: Configuration["OpenAIOptions:Model"],
+                    model: settings.ModelName,
                     credential: new ApiKeyCredential(Configuration["OpenAIOptions:ApiKey"]),
                     options: clientOptions
                 );
@@ -352,6 +371,14 @@ namespace api
                     endpoints.MapOpenApi();
                 }
             });
+        }
+
+        private sealed class AiPocControllerFeatureProvider : IApplicationFeatureProvider<ControllerFeature>
+        {
+            public void PopulateFeature(IEnumerable<ApplicationPart> parts, ControllerFeature feature)
+            {
+                feature.Controllers.Add(typeof(AiPocController).GetTypeInfo());
+            }
         }
 
         /*
