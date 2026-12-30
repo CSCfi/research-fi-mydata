@@ -9,6 +9,11 @@ This plan covers only the remaining improvement with a meaningful expected gain.
 
 ## Batch date lookups
 
+`AddDimDates` now prevents duplicate inserts for the same date tuple within a
+single import. The [repeated partial date regression](../aspnetcore/src/api.Tests/Services_Tests/OrcidImportServiceTest.cs)
+verifies that both date references use the same row. This protects correctness
+but does not reduce the number of queries.
+
 `AddDimDates` runs on every main import and queries `DimDates` twice (start and
 end date) for every education, employment, funding and research activity,
 including research activities parsed from works. These queries run before the

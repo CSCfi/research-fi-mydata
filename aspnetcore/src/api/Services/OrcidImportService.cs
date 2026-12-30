@@ -52,6 +52,8 @@ namespace api.Services
          */
         public async Task AddDimDates(string orcidRecordJson, DateTime currentDateTime, LogUserIdentification logUserIdentification, OrcidImportStatistics statistics = null)
         {
+            HashSet<(int Year, int Month, int Day)> pendingDates = new();
+
             // Education DimDates
             List<OrcidEducation> educations = new();
             try
@@ -78,7 +80,7 @@ namespace api.Services
                             dd => dd.Year == education.StartDate.Year &&
                             dd.Month == education.StartDate.Month &&
                             dd.Day == education.StartDate.Day);
-                    if (educationStartDate == null)
+                    if (educationStartDate == null && pendingDates.Add((education.StartDate.Year, education.StartDate.Month, education.StartDate.Day)))
                     {
                         educationStartDate = new DimDate()
                         {
@@ -98,7 +100,7 @@ namespace api.Services
                             ed => ed.Year == education.EndDate.Year &&
                             ed.Month == education.EndDate.Month &&
                             ed.Day == education.EndDate.Day);
-                    if (educationEndDate == null)
+                    if (educationEndDate == null && pendingDates.Add((education.EndDate.Year, education.EndDate.Month, education.EndDate.Day)))
                     {
                         educationEndDate = new DimDate()
                         {
@@ -139,7 +141,7 @@ namespace api.Services
                             dd => dd.Year == employment.StartDate.Year &&
                             dd.Month == employment.StartDate.Month &&
                             dd.Day == employment.StartDate.Day);
-                    if (employmentStartDate == null)
+                    if (employmentStartDate == null && pendingDates.Add((employment.StartDate.Year, employment.StartDate.Month, employment.StartDate.Day)))
                     {
                         employmentStartDate = new DimDate()
                         {
@@ -158,7 +160,7 @@ namespace api.Services
                         dd => dd.Year == employment.EndDate.Year &&
                         dd.Month == employment.EndDate.Month &&
                         dd.Day == employment.EndDate.Day);
-                    if (employmentEndDate == null)
+                    if (employmentEndDate == null && pendingDates.Add((employment.EndDate.Year, employment.EndDate.Month, employment.EndDate.Day)))
                     {
                         employmentEndDate = new DimDate()
                         {
@@ -199,7 +201,7 @@ namespace api.Services
                             dd => dd.Year == funding.StartDate.Year &&
                             dd.Month == funding.StartDate.Month &&
                             dd.Day == funding.StartDate.Day);
-                    if (fundingStartDate == null)
+                    if (fundingStartDate == null && pendingDates.Add((funding.StartDate.Year, funding.StartDate.Month, funding.StartDate.Day)))
                     {
                         fundingStartDate = new DimDate()
                         {
@@ -218,7 +220,7 @@ namespace api.Services
                         dd => dd.Year == funding.EndDate.Year &&
                         dd.Month == funding.EndDate.Month &&
                         dd.Day == funding.EndDate.Day);
-                    if (fundingEndDate == null)
+                    if (fundingEndDate == null && pendingDates.Add((funding.EndDate.Year, funding.EndDate.Month, funding.EndDate.Day)))
                     {
                         fundingEndDate = new DimDate()
                         {
@@ -275,7 +277,7 @@ namespace api.Services
                             dd => dd.Year == researchActivity.StartDate.Year &&
                             dd.Month == researchActivity.StartDate.Month &&
                             dd.Day == researchActivity.StartDate.Day);
-                    if (researchActivityStartDate == null)
+                    if (researchActivityStartDate == null && pendingDates.Add((researchActivity.StartDate.Year, researchActivity.StartDate.Month, researchActivity.StartDate.Day)))
                     {
                         researchActivityStartDate = new DimDate()
                         {
@@ -295,7 +297,7 @@ namespace api.Services
                             dd => dd.Year == researchActivity.EndDate.Year &&
                             dd.Month == researchActivity.EndDate.Month &&
                             dd.Day == researchActivity.EndDate.Day);
-                    if (researchActivityEndDate == null)
+                    if (researchActivityEndDate == null && pendingDates.Add((researchActivity.EndDate.Year, researchActivity.EndDate.Month, researchActivity.EndDate.Day)))
                     {
                         researchActivityEndDate = new DimDate()
                         {
@@ -334,7 +336,8 @@ namespace api.Services
             bool isNew = false)
         {
             factFieldValue.Created = createdDate ?? (isNew ? currentDateTime : factFieldValue.Created ?? currentDateTime);
-            factFieldValue.Modified = lastModifiedDate ?? (isNew ? createdDate ?? currentDateTime : currentDateTime);
+            // Only an ORCID timestamp is a valid baseline for skipping a later import.
+            factFieldValue.Modified = lastModifiedDate;
         }
 
         private static bool IsOrcidTimestampUnchanged(FactFieldValue factFieldValue, DateTime? lastModifiedDate)
@@ -342,13 +345,13 @@ namespace api.Services
             return IsOrcidTimestampUnchanged(factFieldValue.Modified, lastModifiedDate);
         }
 
-        private static bool IsOrcidTimestampUnchanged(DateTime? storedModified, DateTime? lastModifiedDate)
+        private static bool IsOrcidTimestampUnchanged(DateTime? storedModified, DateTime? lastModifiedDate, bool skipEqual = true)
         {
             return lastModifiedDate.HasValue &&
                 storedModified.HasValue &&
                 TryGetSqlDateTimeValue(lastModifiedDate.Value, out DateTime incomingSqlDateTime) &&
                 TryGetSqlDateTimeValue(storedModified.Value, out DateTime storedSqlDateTime) &&
-                incomingSqlDateTime <= storedSqlDateTime;
+                (incomingSqlDateTime < storedSqlDateTime || (skipEqual && incomingSqlDateTime == storedSqlDateTime));
         }
 
         private static bool TryGetSqlDateTimeValue(DateTime value, out DateTime sqlDateTimeValue)
@@ -393,6 +396,28 @@ namespace api.Services
             };
         }
 
+        private bool TryReadOrcidSection<T>(Func<T> parse, string section, LogUserIdentification logUserIdentification, out T value)
+        {
+            try
+            {
+                value = parse();
+                return true;
+            }
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException or
+                KeyNotFoundException or FormatException or ArgumentException or OverflowException or NullReferenceException)
+            {
+                _logger.LogError(
+                    LogContent.MESSAGE_TEMPLATE,
+                    logUserIdentification,
+                    new LogApiInfo(
+                        action: LogContent.Action.ORCID_RECORD_PARSE,
+                        state: LogContent.ActionState.IN_PROGRESS,
+                        error: true,
+                        message: $"{section}: {ex}"));
+                value = default;
+                return false;
+            }
+        }
 
 
         /*
@@ -423,27 +448,14 @@ namespace api.Services
             await AddDimDates(orcidRecordJson, currentDateTime, logUserIdentification, statistics);
             _ttvContext.ChangeTracker.Clear(); // Detach tracked DimDate entities to free memory
 
-            OrcidWorks orcidWorks = new();
-            try
-            {
-                orcidWorks = _orcidJsonParserService.GetWorks(orcidRecordJson);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
-                    logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.ORCID_RECORD_PARSE,
-                        state: LogContent.ActionState.IN_PROGRESS,
-                        error: true,
-                        message: ex.ToString()));
-            }
-
-            await ImportOrcidActivitiesSection(userprofileId, orcidRecordJson, orcidWorks.ResearchActivities, orcidRegisteredDataSourceId, currentDateTime, logUserIdentification, statistics);
+            bool worksParsed = TryReadOrcidSection(() => _orcidJsonParserService.GetWorks(orcidRecordJson), "works", logUserIdentification, out OrcidWorks orcidWorks);
+            await ImportOrcidActivitiesSection(userprofileId, orcidRecordJson, orcidWorks?.ResearchActivities, orcidRegisteredDataSourceId, currentDateTime, logUserIdentification, statistics);
             _ttvContext.ChangeTracker.Clear(); // Detach activities section entities before importing works
 
-            await ImportOrcidWorksSection(userprofileId, orcidWorks, orcidRegisteredDataSourceId, currentDateTime, logUserIdentification, statistics);
+            if (worksParsed)
+            {
+                await ImportOrcidWorksSection(userprofileId, orcidWorks, orcidRegisteredDataSourceId, currentDateTime, logUserIdentification, statistics);
+            }
 
             return statistics;
         }
@@ -532,76 +544,15 @@ namespace api.Services
 
 
 
-            // Name
-            DimFieldDisplaySetting dimFieldDisplaySettingsName =
-                dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dimFieldDisplaysettingsName => dimFieldDisplaysettingsName.FieldIdentifier == Constants.FieldIdentifiers.PERSON_NAME);
-            // FactFieldValues
-            FactFieldValue factFieldValuesName =
-                dimUserProfile.FactFieldValues.FirstOrDefault(
-                    ffv => ffv.DimFieldDisplaySettings.Id == dimFieldDisplaySettingsName.Id && ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId);
-            OrcidName orcidName = _orcidJsonParserService.GetName(orcidRecordJson);
-            if (factFieldValuesName != null)
+            bool nameParsed = TryReadOrcidSection(() => _orcidJsonParserService.GetName(orcidRecordJson), "name", logUserIdentification, out OrcidName orcidName);
+            if (nameParsed)
             {
-                // Mark as processed
-                orcidImportHelper.dimNameIds.Add(factFieldValuesName.DimName.Id);
-
-                if (!IsOrcidTimestampUnchanged(factFieldValuesName, orcidName.LastModifiedDate))
-                {
-                    // Update existing DimName
-                    DimName dimName = factFieldValuesName.DimName;
-                    dimName.LastName = Truncate(orcidName.FamilyName, 255);
-                    dimName.FirstNames = Truncate(orcidName.GivenNames, 255);
-                    dimName.Modified = currentDateTime;
-                    // Update existing FactFieldValue
-                    SetOrcidTimestamps(factFieldValuesName, orcidName.CreatedDate, orcidName.LastModifiedDate, currentDateTime);
-                }
+                ImportOrcidName(dimUserProfile, orcidName, orcidRegisteredDataSourceId, currentDateTime, orcidImportHelper, statistics);
             }
-            else
-            {
-                // Create new DimName
-                DimName dimName = new()
-                {
-                    LastName = Truncate(orcidName.FamilyName, 255),
-                    FirstNames = Truncate(orcidName.GivenNames, 255),
-                    DimKnownPersonIdConfirmedIdentity = dimUserProfile.DimKnownPersonId,
-                    DimRegisteredDataSourceId = orcidRegisteredDataSourceId,
-                    SourceId = Constants.SourceIdentifiers.PROFILE_API,
-                    SourceDescription = Constants.SourceDescriptions.PROFILE_API,
-                    Created = currentDateTime,
-                    Modified = currentDateTime
-                };
-                _ttvContext.DimNames.Add(dimName);
-                // Create FactFieldValues for name
-                factFieldValuesName = _userProfileService.GetEmptyFactFieldValue();
-                factFieldValuesName.DimUserProfile = dimUserProfile;
-                factFieldValuesName.DimFieldDisplaySettings = dimFieldDisplaySettingsName;
-                factFieldValuesName.DimRegisteredDataSourceId = orcidRegisteredDataSourceId;
-                factFieldValuesName.DimName = dimName;
-                SetOrcidTimestamps(factFieldValuesName, orcidName.CreatedDate, orcidName.LastModifiedDate, currentDateTime, isNew: true);
-                factFieldValuesName.Show = true; // ORCID name is selected by default.
-                _ttvContext.FactFieldValues.Add(factFieldValuesName);
-            }
-            statistics.TrackItem(factFieldValuesName);
-
-
 
             // Other names
-            List<OrcidOtherName> otherNames = new();
-            try
-            {
-                otherNames = _orcidJsonParserService.GetOtherNames(orcidRecordJson);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
-                    logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.ORCID_RECORD_PARSE,
-                        state: LogContent.ActionState.IN_PROGRESS,
-                        error: true,
-                        message: ex.ToString()));
-            }
+            bool otherNamesParsed = TryReadOrcidSection(() => _orcidJsonParserService.GetOtherNames(orcidRecordJson), "other names", logUserIdentification, out List<OrcidOtherName> otherNames);
+            otherNames ??= new();
             // Get DimFieldDisplaySettings for other name
             DimFieldDisplaySetting dimFieldDisplaySettingsOtherName =
                 dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dfdsOtherName => dfdsOtherName.FieldIdentifier == Constants.FieldIdentifiers.PERSON_OTHER_NAMES);
@@ -685,22 +636,8 @@ namespace api.Services
 
 
             // Researcher urls
-            List<OrcidResearcherUrl> researcherUrls = new();
-            try
-            {
-                researcherUrls = _orcidJsonParserService.GetResearcherUrls(orcidRecordJson);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
-                    logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.ORCID_RECORD_PARSE,
-                        state: LogContent.ActionState.IN_PROGRESS,
-                        error: true,
-                        message: ex.ToString()));
-            }
+            bool researcherUrlsParsed = TryReadOrcidSection(() => _orcidJsonParserService.GetResearcherUrls(orcidRecordJson), "researcher URLs", logUserIdentification, out List<OrcidResearcherUrl> researcherUrls);
+            researcherUrls ??= new();
             // Get DimFieldDisplaySettings for weblink
             DimFieldDisplaySetting dimFieldDisplaySettingsWebLink =
                 dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dfdsWebLink => dfdsWebLink.FieldIdentifier == Constants.FieldIdentifiers.PERSON_WEB_LINK);
@@ -780,22 +717,7 @@ namespace api.Services
 
 
             // Researcher description
-            OrcidBiography biography = null;
-            try
-            {
-                biography = _orcidJsonParserService.GetBiography(orcidRecordJson);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
-                    logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.ORCID_RECORD_PARSE,
-                        state: LogContent.ActionState.IN_PROGRESS,
-                        error: true,
-                        message: ex.ToString()));
-            }
+            bool biographyParsed = TryReadOrcidSection(() => _orcidJsonParserService.GetBiography(orcidRecordJson), "biography", logUserIdentification, out OrcidBiography biography);
             // Get DimFieldDisplaySettings for researcher description
             DimFieldDisplaySetting dimFieldDisplaySettingsResearcherDescription =
                 dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(
@@ -856,22 +778,8 @@ namespace api.Services
 
 
             // Email
-            List<OrcidEmail> emails = new();
-            try
-            {
-                emails = _orcidJsonParserService.GetEmails(orcidRecordJson);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
-                    logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.ORCID_RECORD_PARSE,
-                        state: LogContent.ActionState.IN_PROGRESS,
-                        error: true,
-                        message: ex.ToString()));
-            }
+            bool emailsParsed = TryReadOrcidSection(() => _orcidJsonParserService.GetEmails(orcidRecordJson), "emails", logUserIdentification, out List<OrcidEmail> emails);
+            emails ??= new();
             // Email: DimFieldDisplaySettings
             DimFieldDisplaySetting dimFieldDisplaySettingsEmailAddress =
                 dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(
@@ -963,22 +871,8 @@ namespace api.Services
 
 
             // Keyword
-            List<OrcidKeyword> keywords = new();
-            try
-            {
-                keywords = _orcidJsonParserService.GetKeywords(orcidRecordJson);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
-                    logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.ORCID_RECORD_PARSE,
-                        state: LogContent.ActionState.IN_PROGRESS,
-                        error: true,
-                        message: ex.ToString()));
-            }
+            bool keywordsParsed = TryReadOrcidSection(() => _orcidJsonParserService.GetKeywords(orcidRecordJson), "keywords", logUserIdentification, out List<OrcidKeyword> keywords);
+            keywords ??= new();
             // Get DimFieldDisplaySettings for keyword
             DimFieldDisplaySetting dimFieldDisplaySettingsKeyword =
                 dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dfdsKeyword => dfdsKeyword.FieldIdentifier == Constants.FieldIdentifiers.PERSON_KEYWORD);
@@ -1044,22 +938,8 @@ namespace api.Services
 
 
             // External identifier (=DimPid)
-            List<OrcidExternalIdentifier> externalIdentifiers = new();
-            try
-            {
-                externalIdentifiers = _orcidJsonParserService.GetExternalIdentifiers(orcidRecordJson);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
-                    logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.ORCID_RECORD_PARSE,
-                        state: LogContent.ActionState.IN_PROGRESS,
-                        error: true,
-                        message: ex.ToString()));
-            }
+            bool externalIdentifiersParsed = TryReadOrcidSection(() => _orcidJsonParserService.GetExternalIdentifiers(orcidRecordJson), "external identifiers", logUserIdentification, out List<OrcidExternalIdentifier> externalIdentifiers);
+            externalIdentifiers ??= new();
             // Get DimFieldDisplaySettings for external identifier
             DimFieldDisplaySetting dimFieldDisplaySettingsExternalIdentifier =
                 dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dfdsKeyword => dfdsKeyword.FieldIdentifier == Constants.FieldIdentifiers.PERSON_EXTERNAL_IDENTIFIER);
@@ -1139,6 +1019,7 @@ namespace api.Services
                     dimUserProfile.FactFieldValues.Where(ffv =>
                         ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
                         ffv.DimNameId > 0 &&
+                        (ffv.DimFieldDisplaySettings == dimFieldDisplaySettingsOtherName ? otherNamesParsed : nameParsed) &&
                         !orcidImportHelper.dimNameIds.Contains(ffv.DimNameId)).ToList();
                 foreach (FactFieldValue removableFfvDimName in removableFfvDimNames.Distinct())
                 {
@@ -1153,7 +1034,7 @@ namespace api.Services
                 // Remove web links, which user has deleted in ORCID
                 List<FactFieldValue> removableFfvWebLinks =
                     dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        researcherUrlsParsed && ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
                         ffv.DimWebLinkId > 0 &&
                         !orcidImportHelper.dimWebLinkIds.Contains(ffv.DimWebLinkId)).ToList();
                 foreach (FactFieldValue removableFfvWebLink in removableFfvWebLinks.Distinct())
@@ -1169,7 +1050,7 @@ namespace api.Services
                 // Remove researcher descriptions, which user has deleted in ORCID
                 List<FactFieldValue> removableFfvResearcherDescriptions =
                     dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        biographyParsed && ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
                         ffv.DimResearcherDescriptionId > 0 &&
                         !orcidImportHelper.dimResearcherDescriptionIds.Contains(ffv.DimResearcherDescriptionId)).ToList();
                 foreach (FactFieldValue removableFfvResearcherDescription in removableFfvResearcherDescriptions.Distinct())
@@ -1185,7 +1066,7 @@ namespace api.Services
                 // Remove email addresses, which user has deleted in ORCID
                 List<FactFieldValue> removableFfvEmails =
                     dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        emailsParsed && ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
                         ffv.DimEmailAddrressId > 0 &&
                         !orcidImportHelper.dimEmailAddressIds.Contains(ffv.DimEmailAddrressId)).ToList();
                 foreach (FactFieldValue removableFfvEmail in removableFfvEmails.Distinct())
@@ -1201,7 +1082,7 @@ namespace api.Services
                 // Remove keywords, which user has deleted in ORCID
                 List<FactFieldValue> removableFfvKeywords =
                     dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        keywordsParsed && ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
                         ffv.DimKeywordId > 0 &&
                         !orcidImportHelper.dimKeywordIds.Contains(ffv.DimKeywordId)).ToList();
                 foreach (FactFieldValue removableFfvKeyword in removableFfvKeywords.Distinct())
@@ -1217,7 +1098,7 @@ namespace api.Services
                 // Remove external identifiers, which user has deleted in ORCID
                 List<FactFieldValue> removableFfvExternalIdentifiers =
                     dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        externalIdentifiersParsed && ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
                         ffv.DimPidId > 0 &&
                         !orcidImportHelper.dimPidIds.Contains(ffv.DimPidId)).ToList();
                 foreach (FactFieldValue removableFfvExternalIdentifier in removableFfvExternalIdentifiers.Distinct())
@@ -1237,6 +1118,55 @@ namespace api.Services
 
             statistics.CaptureChanges(_ttvContext);
             await _ttvContext.SaveChangesAsync();
+        }
+
+        private void ImportOrcidName(
+            DimUserProfile dimUserProfile,
+            OrcidName orcidName,
+            int orcidRegisteredDataSourceId,
+            DateTime currentDateTime,
+            OrcidImportHelper orcidImportHelper,
+            OrcidImportStatistics statistics)
+        {
+            DimFieldDisplaySetting displaySetting = dimUserProfile.DimFieldDisplaySettings
+                .FirstOrDefault(setting => setting.FieldIdentifier == Constants.FieldIdentifiers.PERSON_NAME);
+            FactFieldValue fact = dimUserProfile.FactFieldValues.FirstOrDefault(ffv =>
+                ffv.DimFieldDisplaySettings == displaySetting && ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId);
+            if (fact != null)
+            {
+                orcidImportHelper.dimNameIds.Add(fact.DimName.Id);
+                if (!IsOrcidTimestampUnchanged(fact, orcidName.LastModifiedDate))
+                {
+                    fact.DimName.LastName = Truncate(orcidName.FamilyName, 255);
+                    fact.DimName.FirstNames = Truncate(orcidName.GivenNames, 255);
+                    fact.DimName.Modified = currentDateTime;
+                    SetOrcidTimestamps(fact, orcidName.CreatedDate, orcidName.LastModifiedDate, currentDateTime);
+                }
+            }
+            else
+            {
+                DimName dimName = new()
+                {
+                    LastName = Truncate(orcidName.FamilyName, 255),
+                    FirstNames = Truncate(orcidName.GivenNames, 255),
+                    DimKnownPersonIdConfirmedIdentity = dimUserProfile.DimKnownPersonId,
+                    DimRegisteredDataSourceId = orcidRegisteredDataSourceId,
+                    SourceId = Constants.SourceIdentifiers.PROFILE_API,
+                    SourceDescription = Constants.SourceDescriptions.PROFILE_API,
+                    Created = currentDateTime,
+                    Modified = currentDateTime
+                };
+                _ttvContext.DimNames.Add(dimName);
+                fact = _userProfileService.GetEmptyFactFieldValue();
+                fact.DimUserProfile = dimUserProfile;
+                fact.DimFieldDisplaySettings = displaySetting;
+                fact.DimRegisteredDataSourceId = orcidRegisteredDataSourceId;
+                fact.DimName = dimName;
+                SetOrcidTimestamps(fact, orcidName.CreatedDate, orcidName.LastModifiedDate, currentDateTime, isNew: true);
+                fact.Show = true; // ORCID name is selected by default.
+                _ttvContext.FactFieldValues.Add(fact);
+            }
+            statistics.TrackItem(fact);
         }
 
         /*
@@ -1260,22 +1190,8 @@ namespace api.Services
 
 
             // Education
-            List<OrcidEducation> educations = new();
-            try
-            {
-                educations = _orcidJsonParserService.GetEducations(orcidRecordJson);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
-                    logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.ORCID_RECORD_PARSE,
-                        state: LogContent.ActionState.IN_PROGRESS,
-                        error: true,
-                        message: ex.ToString()));
-            }
+            bool educationsParsed = TryReadOrcidSection(() => _orcidJsonParserService.GetEducations(orcidRecordJson), "educations", logUserIdentification, out List<OrcidEducation> educations);
+            educations ??= new();
             // Get DimFieldDisplaySettings for education
             DimFieldDisplaySetting dimFieldDisplaySettingsEducation =
                 dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dfdsEducation => dfdsEducation.FieldIdentifier == Constants.FieldIdentifiers.ACTIVITY_EDUCATION);
@@ -1374,22 +1290,8 @@ namespace api.Services
 
 
             // Employment (Affiliation in Ttv database)
-            List<OrcidEmployment> employments = new();
-            try
-            {
-                employments = _orcidJsonParserService.GetEmployments(orcidRecordJson);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
-                    logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.ORCID_RECORD_PARSE,
-                        state: LogContent.ActionState.IN_PROGRESS,
-                        error: true,
-                        message: ex.ToString()));
-            }
+            bool employmentsParsed = TryReadOrcidSection(() => _orcidJsonParserService.GetEmployments(orcidRecordJson), "employments", logUserIdentification, out List<OrcidEmployment> employments);
+            employments ??= new();
             // Get DimFieldDisplaySettings for affiliation
             DimFieldDisplaySetting dimFieldDisplaySettingsAffiliation =
                 dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dfdsAffiliation => dfdsAffiliation.FieldIdentifier == Constants.FieldIdentifiers.ACTIVITY_AFFILIATION);
@@ -1660,22 +1562,8 @@ namespace api.Services
 
 
             // Funding
-            List<OrcidFunding> orcidFundings = new();
-            try
-            {
-                orcidFundings = _orcidJsonParserService.GetFundings(orcidRecordJson);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
-                    logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.ORCID_RECORD_PARSE,
-                        state: LogContent.ActionState.IN_PROGRESS,
-                        error: true,
-                        message: ex.ToString()));
-            }
+            bool fundingsParsed = TryReadOrcidSection(() => _orcidJsonParserService.GetFundings(orcidRecordJson), "fundings", logUserIdentification, out List<OrcidFunding> orcidFundings);
+            orcidFundings ??= new();
             // Get DimFieldDisplaySettings for orcid publication
             DimFieldDisplaySetting dimFieldDisplaySettingsOrcidFunding =
                 dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dfdsPublication => dfdsPublication.FieldIdentifier == Constants.FieldIdentifiers.ACTIVITY_FUNDING_DECISION);
@@ -1973,26 +1861,13 @@ namespace api.Services
                 dimUserProfile.DimFieldDisplaySettings.FirstOrDefault(dfdsResearchActivity => dfdsResearchActivity.FieldIdentifier == Constants.FieldIdentifiers.ACTIVITY_RESEARCH_ACTIVITY);
 
             // Invited positions, distinctions, memberships and services => Research activity
-            List<OrcidResearchActivity> orcidResearchActivities = new();
-            try
-            {
-                orcidResearchActivities = _orcidJsonParserService.GetProfileOnlyResearchActivityItems(orcidRecordJson);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    LogContent.MESSAGE_TEMPLATE,
-                    logUserIdentification,
-                    new LogApiInfo(
-                        action: LogContent.Action.ORCID_RECORD_PARSE,
-                        state: LogContent.ActionState.IN_PROGRESS,
-                        error: true,
-                        message: ex.ToString()));
-            }
+            bool researchActivitiesParsed = TryReadOrcidSection(
+                () => _orcidJsonParserService.GetProfileOnlyResearchActivityItems(orcidRecordJson),
+                "affiliation research activities", logUserIdentification, out List<OrcidResearchActivity> orcidResearchActivities);
 
             _ttvContext.ChangeTracker.AutoDetectChangesEnabled = false;
             List<OrcidResearchActivity> researchActivitiesToImport =
-                orcidResearchActivities.Concat(orcidWorksResearchActivities).ToList();
+                (orcidResearchActivities ?? new()).Concat(orcidWorksResearchActivities ?? new()).ToList();
             Dictionary<int, int> researchActivityPutCodeCounts = researchActivitiesToImport
                 .Where(activity => activity.PutCode?.Value.HasValue == true)
                 .GroupBy(activity => activity.PutCode.Value.Value)
@@ -2264,7 +2139,7 @@ namespace api.Services
                 // Remove educations, which user has deleted in ORCID
                 List<FactFieldValue> removableFfvEducations =
                     dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        educationsParsed && ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
                         ffv.DimEducationId > 0 &&
                         !orcidImportHelper.dimEducationIds.Contains(ffv.DimEducationId)).ToList();
                 foreach (FactFieldValue removableFfvEducation in removableFfvEducations.Distinct())
@@ -2280,7 +2155,7 @@ namespace api.Services
                 // Remove affiliations, which user has deleted in ORCID
                 List<FactFieldValue> removableFfvAffiliations =
                     dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        employmentsParsed && ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
                         ffv.DimAffiliationId > 0 &&
                         !orcidImportHelper.dimAffiliationIds.Contains(ffv.DimAffiliationId)).ToList();
                 foreach (FactFieldValue removableFfvAffiliation in removableFfvAffiliations.Distinct())
@@ -2300,9 +2175,10 @@ namespace api.Services
                     }
                 }
 
-                // Remove research activities, which user has deleted in ORCID
+                // Both inputs are needed to reconcile the shared research activity facts.
                 List<FactFieldValue> removableFfvResearchActivities =
                     dimUserProfile.FactFieldValues.Where(ffv =>
+                        researchActivitiesParsed && orcidWorksResearchActivities != null &&
                         ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
                         ffv.DimProfileOnlyResearchActivityId > 0 &&
                         !orcidImportHelper.dimProfileOnlyResearchActivityIds.Contains(ffv.DimProfileOnlyResearchActivityId)).ToList();
@@ -2320,7 +2196,7 @@ namespace api.Services
                 // Remove fundings, which user has deleted in ORCID
                 List<FactFieldValue> removableFfvFundings =
                     dimUserProfile.FactFieldValues.Where(ffv =>
-                        ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
+                        fundingsParsed && ffv.DimRegisteredDataSourceId == orcidRegisteredDataSourceId &&
                         ffv.DimProfileOnlyFundingDecisionId > 0 &&
                         !orcidImportHelper.dimProfileOnlyFundingDecisionIds.Contains(ffv.DimProfileOnlyFundingDecisionId)).ToList();
                 foreach (FactFieldValue removableFfvFunding in removableFfvFundings.Distinct())
@@ -2352,14 +2228,14 @@ namespace api.Services
 
 
 
-        private sealed record OrcidWorkIndexEntry(int ProfileOnlyId, int DimFieldDisplaySettingsId, int DimPidIdOrcidPutCode, string PutCode, DateTime? Modified);
+        private sealed record OrcidWorkIndexEntry(int ProfileOnlyId, int DimFieldDisplaySettingsId, int DimPidIdOrcidPutCode, string PutCode, DateTime? Modified, string Doi);
 
         /*
          * Import ORCID works (publications and datasets) into user profile in batches.
          *
          * A large ORCID record can contain thousands of works, and loading and saving them all at once can time out.
-         * For each work type, a lightweight index of existing works (put code and timestamp, no related entities) is
-         * loaded first. Works whose ORCID timestamp is unchanged are skipped without loading them. The remaining works
+         * A lightweight index stores put codes, timestamps, and publication DOIs without loading related entities.
+         * Works with unchanged timestamps and group data are skipped without loading them. The remaining works
          * are loaded, imported and saved in batches of WorksBatchSize. Removals are decided only after all ORCID works
          * have been processed, so data is never removed based on a partial set of works.
          */
@@ -2384,7 +2260,8 @@ namespace api.Services
                     ffv.DimFieldDisplaySettingsId,
                     ffv.DimPidIdOrcidPutCode,
                     ffv.DimPidIdOrcidPutCodeNavigation.PidContent,
-                    ffv.Modified))
+                    ffv.Modified,
+                    ffv.DimProfileOnlyPublication.DoiHandle))
                 .ToListAsync();
             await ImportOrcidWorksInBatches(
                 userprofileId,
@@ -2406,7 +2283,8 @@ namespace api.Services
                         _ttvContext.DimPids.Remove(removableFfvPublication.DimPidIdOrcidPutCodeNavigation);
                     }
                 },
-                statistics);
+                statistics,
+                matchesGroupData: (publication, entry) => publication.Doi == entry.Doi);
             orcidWorks.Publications.Clear(); // Free up memory
             orcidWorks.Publications.TrimExcess();
 
@@ -2421,7 +2299,8 @@ namespace api.Services
                     ffv.DimFieldDisplaySettingsId,
                     ffv.DimPidIdOrcidPutCode,
                     ffv.DimPidIdOrcidPutCodeNavigation.PidContent,
-                    ffv.Modified))
+                    ffv.Modified,
+                    null))
                 .ToListAsync();
             await ImportOrcidWorksInBatches(
                 userprofileId,
@@ -2464,7 +2343,8 @@ namespace api.Services
             Func<List<int>, Task<DimUserProfile>> loadUserProfile,
             Action<DimUserProfile, T, Dictionary<int, int>> importItem,
             Action<FactFieldValue> removeItem,
-            OrcidImportStatistics statistics)
+            OrcidImportStatistics statistics,
+            Func<T, OrcidWorkIndexEntry, bool> matchesGroupData = null)
         {
             int dimFieldDisplaySettingsId = await _ttvContext.DimFieldDisplaySettings.AsNoTracking()
                 .Where(dfds => dfds.DimUserProfileId == userprofileId && dfds.FieldIdentifier == fieldIdentifier)
@@ -2489,7 +2369,8 @@ namespace api.Services
                 if (putCode > 0 &&
                     putCodeCounts[putCode.Value] == 1 &&
                     matches.Count == 1 &&
-                    IsOrcidTimestampUnchanged(matches[0].Modified, getLastModifiedDate(item)))
+                    IsOrcidTimestampUnchanged(matches[0].Modified, getLastModifiedDate(item),
+                        skipEqual: matchesGroupData?.Invoke(item, matches[0]) ?? true))
                 {
                     processed.Add(matches[0].ProfileOnlyId);
                     statistics.TrackUnchangedItem();
@@ -2621,6 +2502,14 @@ namespace api.Services
                     matchingPublications.Count == 1 &&
                     IsOrcidTimestampUnchanged(factFieldValuesPublication, orcidPublication.LastModifiedDate))
                 {
+                    DimProfileOnlyPublication publication = factFieldValuesPublication.DimProfileOnlyPublication;
+                    if (publication.DoiHandle != orcidPublication.Doi &&
+                        !IsOrcidTimestampUnchanged(factFieldValuesPublication.Modified, orcidPublication.LastModifiedDate, skipEqual: false))
+                    {
+                        // The group DOI can change independently of the selected summary.
+                        publication.DoiHandle = orcidPublication.Doi;
+                        publication.Modified = currentDateTime;
+                    }
                     orcidImportHelper.dimProfileOnlyPublicationIds.Add(factFieldValuesPublication.DimProfileOnlyPublicationId);
                     statistics.TrackItem(factFieldValuesPublication);
                     return;
@@ -2848,11 +2737,9 @@ namespace api.Services
                             _utilityService.StringToNullableDecimal(orcidFunding.Amount);
                         ffv.DimProfileOnlyFundingDecision.FundingDecisionCurrencyAbbreviation = orcidFunding.CurrencyCode;
 
-                        // Set EUR value
-                        if (orcidFunding.CurrencyCode == "EUR" && ffv.DimProfileOnlyFundingDecision.AmountInFundingDecisionCurrency != null)
-                        {
-                            ffv.DimProfileOnlyFundingDecision.AmountInEur = (decimal)ffv.DimProfileOnlyFundingDecision.AmountInFundingDecisionCurrency;
-                        }
+                        ffv.DimProfileOnlyFundingDecision.AmountInEur = orcidFunding.CurrencyCode == "EUR"
+                            ? ffv.DimProfileOnlyFundingDecision.AmountInFundingDecisionCurrency ?? -1
+                            : -1;
                         statistics.TrackItem(ffv);
                     }
                     catch (Exception ex)
